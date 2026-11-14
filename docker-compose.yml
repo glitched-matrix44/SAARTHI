@@ -1,0 +1,84 @@
+version: '3.8'
+
+services:
+  # MongoDB Database Service
+  mongodb:
+    image: mongo:6.0
+    container_name: applyiq-mongodb
+    restart: always
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: applyiq
+    volumes:
+      - mongo_data:/data/db
+
+  # Redis In-Memory Store & BullMQ Queue Broker
+  redis:
+    image: redis:7-alpine
+    container_name: applyiq-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  # Node.js Express Main Backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: applyiq-backend
+    restart: always
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - NODE_ENV=development
+      - CLIENT_URL=http://localhost:5173
+      - MONGODB_URI=mongodb://mongodb:27017/applyiq
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - INTERNAL_AI_API_KEY=applyiq_internal_secret_api_key_ai_service_2025
+      - AI_SERVICE_URL=http://ai-service:8000
+      - JWT_SECRET=super_secret_jwt_access_token_key_applyiq_2025
+      - JWT_REFRESH_SECRET=super_secret_jwt_refresh_token_key_applyiq_2025
+    depends_on:
+      - mongodb
+      - redis
+    volumes:
+      - ./backend/uploads:/app/uploads
+
+  # Python FastAPI AI Microservice
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: applyiq-ai-service
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      - AI_PORT=8000
+      - AI_SECRET_KEY=applyiq_internal_secret_api_key_ai_service_2025
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    volumes:
+      - ./ai-service/uploads:/app/uploads
+
+  # React Frontend (Vite)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: applyiq-frontend
+    restart: always
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_BASE_URL=http://localhost:5000/api
+    depends_on:
+      - backend
+
+volumes:
+  mongo_data:
+  redis_data:

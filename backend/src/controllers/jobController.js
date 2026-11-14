@@ -1,0 +1,163 @@
+const JobApplication = require('../models/JobApplication');
+const UserActivity = require('../models/UserActivity');
+const { successResponse, errorResponse } = require('../utils/responseHandler');
+
+const getJobs = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const { status, search, source, sort = '-createdAt', page = 1, limit = 50 } = req.query;
+
+    const filter = { userId };
+
+    if (status && status !== 'all') {
+      filter.status = status;
+    }
+
+    if (source && source !== 'all') {
+      filter.applicationSource = source;
+    }
+
+    if (search) {
+      filter.$or = [
+        { company: { $regex: search, $options: 'i' } },
+        { title: { $regex: search, $options: 'i' } },
+        { location: { $regex: search, $options: 'i' } }
+      ];
+    }
+
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const total = await JobApplication.countDocuments(filter);
+    const jobs = await JobApplication.find(filter)
+      .populate('resumeId', 'filename')
+      .sort(sort)
+      .skip(skip)
+      .limit(parseInt(limit));
+
+    return successResponse(res, 200, 'Jobs retrieved successfully', jobs, {
+      total,
+      page: parseInt(page),
+      limit: parseInt(limit),
+      totalPages: Math.ceil(total / parseInt(limit))
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const getJobById = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const job = await JobApplication.findOne({ _id: req.params.id, userId }).populate('resumeId');
+
+    if (!job) return errorResponse(res, 404, 'Job application not found');
+    return successResponse(res, 200, 'Job details retrieved', job);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const createJob = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const jobData = { ...req.body, userId };
+
+    const job = await JobApplication.create(jobData);
+
+    await UserActivity.create({
+      userId,
+      action: 'JOB_CREATED',
+      description: `Added job application: ${job.title} at ${job.company}`,
+      metadata: { jobId: job._id }
+    });
+
+    return successResponse(res, 201, 'Job application created', job);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const updateJob = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const job = await JobApplication.findOneAndUpdate(
+      { _id: req.params.id, userId },
+      req.body,
+      { new: true, runValidators: true }
+    );
+
+    if (!job) return errorResponse(res, 404, 'Job application not found');
+
+    await UserActivity.create({
+      userId,
+      action: 'JOB_UPDATED',
+      description: `Updated application for ${job.title} at ${job.company}`,
+      metadata: { jobId: job._id }
+    });
+
+    return successResponse(res, 200, 'Job application updated', job);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const updateJobStatus = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const { status, order } = req.body;
+
+    const validStatuses = ['Saved', 'Applied', 'Assessment', 'Interviewing', 'Offered', 'Rejected', 'Withdrawn'];
+    if (!validStatuses.includes(status)) {
+      return errorResponse(res, 400, 'Invalid status provided');
+    }
+
+    const updateFields = { status };
+    if (order !== undefined) updateFields.order = order;
+
+    const job = await JobApplication.findOneAndUpdate(
+      { _id: req.params.id, userId },
+      updateFields,
+      { new: true }
+    );
+
+    if (!job) return errorResponse(res, 404, 'Job application not found');
+
+    await UserActivity.create({
+      userId,
+      action: 'STATUS_CHANGED',
+      description: `Moved ${job.title} at ${job.company} to ${status}`,
+      metadata: { jobId: job._id, newStatus: status }
+    });
+
+    return successResponse(res, 200, 'Job status updated successfully', job);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const deleteJob = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const job = await JobApplication.findOneAndDelete({ _id: req.params.id, userId });
+
+    if (!job) return errorResponse(res, 404, 'Job application not found');
+
+    await UserActivity.create({
+      userId,
+      action: 'JOB_DELETED',
+      description: `Removed job application for ${job.title} at ${job.company}`
+    });
+
+    return successResponse(res, 200, 'Job application deleted successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = {
+  getJobs,
+  getJobById,
+  createJob,
+  updateJob,
+  updateJobStatus,
+  deleteJob
+};
