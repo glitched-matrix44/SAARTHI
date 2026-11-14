@@ -20,7 +20,14 @@ import {
   Trash2,
   Edit,
   ExternalLink,
-  Calendar
+  Calendar,
+  CheckCircle2,
+  AlertTriangle,
+  AlertCircle,
+  XCircle,
+  Loader2,
+  ShieldCheck,
+  ShieldAlert
 } from 'lucide-react';
 import { APPLICATION_STATUSES, APPLICATION_SOURCES, EMPLOYMENT_TYPES } from '../../constants';
 import { formatDate } from '../../utils/formatDate';
@@ -34,6 +41,11 @@ const JobsPage = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingJob, setEditingJob] = useState(null);
   const { showToast } = useNotification();
+
+  // Job Posting URL verification state
+  const [urlError, setUrlError] = useState('');
+  const [isVerifyingUrl, setIsVerifyingUrl] = useState(false);
+  const [urlVerification, setUrlVerification] = useState(null);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -49,6 +61,67 @@ const JobsPage = () => {
     status: 'Saved',
     notes: '',
   });
+
+  const validateUrlFormat = (str) => {
+    if (!str || !str.trim()) return { valid: true, error: null };
+    const trimmed = str.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return { valid: false, error: 'URL must begin with http:// or https://' };
+    }
+    try {
+      const url = new URL(trimmed);
+      if (url.username || url.password) {
+        return { valid: false, error: 'URLs with embedded credentials are not allowed' };
+      }
+      if (!url.hostname || !url.hostname.includes('.') || url.hostname.endsWith('.')) {
+        return { valid: false, error: 'Please enter a valid domain (e.g. https://example.com/job/123)' };
+      }
+      return { valid: true, error: null };
+    } catch (err) {
+      return { valid: false, error: 'Invalid URL format' };
+    }
+  };
+
+  const handleUrlChange = (e) => {
+    const val = e.target.value;
+    setFormData({ ...formData, jobUrl: val });
+    const check = validateUrlFormat(val);
+    setUrlError(check.error || '');
+    if (!val.trim()) {
+      setUrlVerification(null);
+    }
+  };
+
+  const handleVerifyUrl = async () => {
+    if (!formData.jobUrl || !formData.jobUrl.trim()) return;
+    const check = validateUrlFormat(formData.jobUrl);
+    if (!check.valid) {
+      setUrlError(check.error);
+      return;
+    }
+    setUrlError('');
+    setIsVerifyingUrl(true);
+    try {
+      const res = await api.post('/jobs/verify-url', { url: formData.jobUrl.trim() });
+      setUrlVerification(res.data.data);
+      if (res.data.data.status === 'verified_job') {
+        showToast('Job posting URL verified active!', 'success');
+      } else if (res.data.data.status === 'expired_or_removed') {
+        showToast('Warning: This job posting appears closed or expired', 'warning');
+      } else if (res.data.data.status === 'unrelated_page') {
+        showToast('Notice: Reachable website, but no job description detected', 'info');
+      }
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Failed to verify URL reachability';
+      setUrlVerification({
+        status: err.response?.data?.data?.status || 'unreachable',
+        message: msg
+      });
+      showToast(msg, 'error');
+    } finally {
+      setIsVerifyingUrl(false);
+    }
+  };
 
   const fetchJobs = async () => {
     try {
@@ -69,6 +142,9 @@ const JobsPage = () => {
 
   const handleOpenAddModal = () => {
     setEditingJob(null);
+    setUrlError('');
+    setUrlVerification(null);
+    setIsVerifyingUrl(false);
     setFormData({
       company: '',
       title: '',
@@ -87,6 +163,9 @@ const JobsPage = () => {
 
   const handleOpenEditModal = (job) => {
     setEditingJob(job);
+    setUrlError('');
+    setUrlVerification(job.urlVerification || null);
+    setIsVerifyingUrl(false);
     setFormData({
       company: job.company,
       title: job.title,
@@ -105,6 +184,15 @@ const JobsPage = () => {
 
   const handleFormSubmit = async (e) => {
     e.preventDefault();
+    if (formData.jobUrl && formData.jobUrl.trim()) {
+      const check = validateUrlFormat(formData.jobUrl);
+      if (!check.valid) {
+        setUrlError(check.error);
+        showToast(check.error, 'error');
+        return;
+      }
+    }
+
     try {
       if (editingJob) {
         await api.put(`/jobs/${editingJob._id}`, formData);
@@ -289,9 +377,39 @@ const JobsPage = () => {
                         </div>
 
                         {job.location && (
-                          <div className="flex items-center gap-1 text-[10px] text-slate-400 mb-2">
+                          <div className="flex items-center gap-1 text-[10px] text-slate-400 mb-1.5">
                             <MapPin className="w-3 h-3 flex-shrink-0" />
                             <span>{job.location}</span>
+                          </div>
+                        )}
+
+                        {job.jobUrl && (
+                          <div className="flex items-center gap-1.5 text-[10px] mb-2">
+                            <a
+                              href={job.jobUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="text-primary-600 dark:text-primary-400 hover:underline flex items-center gap-1 font-medium truncate max-w-[130px]"
+                            >
+                              <ExternalLink className="w-3 h-3 flex-shrink-0" />
+                              <span>Posting Link</span>
+                            </a>
+                            {job.urlVerification?.status === 'verified_job' && (
+                              <span className="inline-flex items-center text-emerald-600 dark:text-emerald-400 font-bold" title="Verified active job posting">
+                                <CheckCircle2 className="w-3 h-3" />
+                              </span>
+                            )}
+                            {job.urlVerification?.status === 'expired_or_removed' && (
+                              <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300" title="Job posting may be expired">
+                                Expired
+                              </span>
+                            )}
+                            {job.urlVerification?.status === 'unrelated_page' && (
+                              <span className="px-1.5 py-0.2 rounded text-[9px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300" title="Reachable website">
+                                Site
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -334,7 +452,30 @@ const JobsPage = () => {
               {jobs.map((job) => (
                 <tr key={job._id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors">
                   <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
-                    <div>{job.title}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span>{job.title}</span>
+                      {job.jobUrl && (
+                        <a
+                          href={job.jobUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-primary-600 dark:text-primary-400 hover:text-primary-700"
+                          title="Open original job posting"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      {job.urlVerification?.status === 'verified_job' && (
+                        <span title="Verified active job posting">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-500 inline" />
+                        </span>
+                      )}
+                      {job.urlVerification?.status === 'expired_or_removed' && (
+                        <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300" title="Job posting may be expired">
+                          Expired
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[11px] font-normal text-slate-400">{job.company}</span>
                   </td>
                   <td className="py-3 px-4">
@@ -436,12 +577,72 @@ const JobsPage = () => {
             />
           </div>
 
-          <Input
-            label="Job Posting URL"
-            value={formData.jobUrl}
-            onChange={(e) => setFormData({ ...formData, jobUrl: e.target.value })}
-            placeholder="https://..."
-          />
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Job Posting URL
+              </label>
+              {formData.jobUrl && !urlError && (
+                <button
+                  type="button"
+                  onClick={handleVerifyUrl}
+                  disabled={isVerifyingUrl}
+                  className="text-[11px] text-primary-600 dark:text-primary-400 hover:underline flex items-center gap-1 font-semibold disabled:opacity-50"
+                >
+                  {isVerifyingUrl ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" /> Verifying reachability...
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-3 h-3" /> Verify Link
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            <Input
+              value={formData.jobUrl}
+              onChange={handleUrlChange}
+              placeholder="https://careers.company.com/job/12345"
+              error={urlError}
+              helperText={!urlError && !urlVerification ? "Must start with http:// or https:// and link to an active job posting" : ""}
+            />
+
+            {/* URL Verification Result Badge & Warning */}
+            {urlVerification && (
+              <div
+                className={`mt-2 p-2.5 rounded-xl text-xs flex items-start gap-2.5 border transition-all ${
+                  urlVerification.status === 'verified_job'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : urlVerification.status === 'expired_or_removed'
+                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                    : urlVerification.status === 'unrelated_page'
+                    ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 border-blue-200 dark:border-blue-800'
+                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                }`}
+              >
+                {urlVerification.status === 'verified_job' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0 mt-0.5" />
+                ) : urlVerification.status === 'expired_or_removed' ? (
+                  <AlertTriangle className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />
+                ) : urlVerification.status === 'unrelated_page' ? (
+                  <AlertCircle className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
+                ) : (
+                  <XCircle className="w-4 h-4 text-rose-500 flex-shrink-0 mt-0.5" />
+                )}
+                <div className="flex-1 leading-tight">
+                  <span className="font-semibold block">{urlVerification.message}</span>
+                  {urlVerification.matchedIndicators?.length > 0 && (
+                    <span className="text-[10px] opacity-80 block mt-1">
+                      Matched job criteria: {urlVerification.matchedIndicators.join(', ')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">

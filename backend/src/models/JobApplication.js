@@ -26,7 +26,18 @@ const jobApplicationSchema = new mongoose.Schema(
     },
     jobUrl: {
       type: String,
-      default: ''
+      default: '',
+      trim: true
+    },
+    urlVerification: {
+      status: {
+        type: String,
+        enum: ['unverified', 'verified_job', 'unrelated_page', 'expired_or_removed', 'unreachable', 'blocked_ssrf', 'invalid_format'],
+        default: 'unverified'
+      },
+      message: { type: String, default: '' },
+      verifiedAt: { type: Date, default: null },
+      httpStatus: { type: Number, default: null }
     },
     salaryMin: {
       type: Number,

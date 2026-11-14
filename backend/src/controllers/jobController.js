@@ -1,6 +1,28 @@
 const JobApplication = require('../models/JobApplication');
 const UserActivity = require('../models/UserActivity');
 const { successResponse, errorResponse } = require('../utils/responseHandler');
+const { validateUrlFormat, checkSSRF, verifyJobUrl } = require('../utils/urlValidator');
+
+const verifyJobUrlEndpoint = async (req, res, next) => {
+  try {
+    const { url } = req.body;
+    if (!url || typeof url !== 'string' || !url.trim()) {
+      return errorResponse(res, 400, 'URL is required for verification');
+    }
+
+    const verification = await verifyJobUrl(url.trim());
+    if (!verification.valid) {
+      return errorResponse(res, 400, verification.message, {
+        status: verification.status,
+        valid: false
+      });
+    }
+
+    return successResponse(res, 200, verification.message, verification);
+  } catch (error) {
+    next(error);
+  }
+};
 
 const getJobs = async (req, res, next) => {
   try {
@@ -61,6 +83,23 @@ const createJob = async (req, res, next) => {
     const userId = req.user.id || req.user._id;
     const jobData = { ...req.body, userId };
 
+    if (req.body.jobUrl && req.body.jobUrl.trim()) {
+      const urlCheck = await verifyJobUrl(req.body.jobUrl.trim());
+      if (!urlCheck.valid) {
+        return errorResponse(res, 400, urlCheck.message, {
+          field: 'jobUrl',
+          status: urlCheck.status
+        });
+      }
+      jobData.jobUrl = urlCheck.normalizedUrl || req.body.jobUrl.trim();
+      jobData.urlVerification = {
+        status: urlCheck.status,
+        message: urlCheck.message,
+        verifiedAt: new Date(),
+        httpStatus: urlCheck.httpStatus || null
+      };
+    }
+
     const job = await JobApplication.create(jobData);
 
     await UserActivity.create({
@@ -79,6 +118,34 @@ const createJob = async (req, res, next) => {
 const updateJob = async (req, res, next) => {
   try {
     const userId = req.user.id || req.user._id;
+
+    if (req.body.jobUrl !== undefined) {
+      if (req.body.jobUrl && req.body.jobUrl.trim()) {
+        const urlCheck = await verifyJobUrl(req.body.jobUrl.trim());
+        if (!urlCheck.valid) {
+          return errorResponse(res, 400, urlCheck.message, {
+            field: 'jobUrl',
+            status: urlCheck.status
+          });
+        }
+        req.body.jobUrl = urlCheck.normalizedUrl || req.body.jobUrl.trim();
+        req.body.urlVerification = {
+          status: urlCheck.status,
+          message: urlCheck.message,
+          verifiedAt: new Date(),
+          httpStatus: urlCheck.httpStatus || null
+        };
+      } else {
+        req.body.jobUrl = '';
+        req.body.urlVerification = {
+          status: 'unverified',
+          message: '',
+          verifiedAt: null,
+          httpStatus: null
+        };
+      }
+    }
+
     const job = await JobApplication.findOneAndUpdate(
       { _id: req.params.id, userId },
       req.body,
@@ -159,5 +226,6 @@ module.exports = {
   createJob,
   updateJob,
   updateJobStatus,
-  deleteJob
+  deleteJob,
+  verifyJobUrlEndpoint
 };
