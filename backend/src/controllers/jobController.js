@@ -119,6 +119,9 @@ const updateJob = async (req, res, next) => {
   try {
     const userId = req.user.id || req.user._id;
 
+    const job = await JobApplication.findOne({ _id: req.params.id, userId });
+    if (!job) return errorResponse(res, 404, 'Job application not found');
+
     if (req.body.jobUrl !== undefined) {
       if (req.body.jobUrl && req.body.jobUrl.trim()) {
         const urlCheck = await verifyJobUrl(req.body.jobUrl.trim());
@@ -128,16 +131,16 @@ const updateJob = async (req, res, next) => {
             status: urlCheck.status
           });
         }
-        req.body.jobUrl = urlCheck.normalizedUrl || req.body.jobUrl.trim();
-        req.body.urlVerification = {
+        job.jobUrl = urlCheck.normalizedUrl || req.body.jobUrl.trim();
+        job.urlVerification = {
           status: urlCheck.status,
           message: urlCheck.message,
           verifiedAt: new Date(),
           httpStatus: urlCheck.httpStatus || null
         };
       } else {
-        req.body.jobUrl = '';
-        req.body.urlVerification = {
+        job.jobUrl = '';
+        job.urlVerification = {
           status: 'unverified',
           message: '',
           verifiedAt: null,
@@ -146,13 +149,24 @@ const updateJob = async (req, res, next) => {
       }
     }
 
-    const job = await JobApplication.findOneAndUpdate(
-      { _id: req.params.id, userId },
-      req.body,
-      { new: true, runValidators: true }
-    );
+    // Apply updated fields
+    const updatableFields = [
+      'company', 'title', 'description', 'salaryMin', 'salaryMax',
+      'currency', 'location', 'employmentType', 'applicationSource',
+      'notes', 'contactName', 'contactEmail', 'appliedDate', 'order'
+    ];
+    updatableFields.forEach((field) => {
+      if (req.body[field] !== undefined) job[field] = req.body[field];
+    });
 
-    if (!job) return errorResponse(res, 404, 'Job application not found');
+    if (req.body.status && req.body.status !== job.status) {
+      const validStatuses = ['Saved', 'Applied', 'Assessment', 'Interviewing', 'Offered', 'Rejected', 'Withdrawn'];
+      if (validStatuses.includes(req.body.status)) {
+        job.status = req.body.status;
+      }
+    }
+
+    await job.save();
 
     await UserActivity.create({
       userId,
@@ -170,29 +184,38 @@ const updateJob = async (req, res, next) => {
 const updateJobStatus = async (req, res, next) => {
   try {
     const userId = req.user.id || req.user._id;
-    const { status, order } = req.body;
+    const { status, order, note } = req.body;
 
     const validStatuses = ['Saved', 'Applied', 'Assessment', 'Interviewing', 'Offered', 'Rejected', 'Withdrawn'];
     if (!validStatuses.includes(status)) {
       return errorResponse(res, 400, 'Invalid status provided');
     }
 
-    const updateFields = { status };
-    if (order !== undefined) updateFields.order = order;
-
-    const job = await JobApplication.findOneAndUpdate(
-      { _id: req.params.id, userId },
-      updateFields,
-      { new: true }
-    );
-
+    const job = await JobApplication.findOne({ _id: req.params.id, userId });
     if (!job) return errorResponse(res, 404, 'Job application not found');
+
+    const previousStatus = job.status;
+    job.status = status;
+    if (order !== undefined) job.order = order;
+
+    // Track status history without duplicate consecutive entries
+    if (!job.statusHistory) job.statusHistory = [];
+    const lastEntry = job.statusHistory.length > 0 ? job.statusHistory[job.statusHistory.length - 1] : null;
+    if (!lastEntry || lastEntry.status !== status) {
+      job.statusHistory.push({
+        status,
+        changedAt: new Date(),
+        note: note || `Status transitioned from ${previousStatus} to ${status}`
+      });
+    }
+
+    await job.save();
 
     await UserActivity.create({
       userId,
       action: 'STATUS_CHANGED',
-      description: `Moved ${job.title} at ${job.company} to ${status}`,
-      metadata: { jobId: job._id, newStatus: status }
+      description: `Moved ${job.title} at ${job.company} from ${previousStatus} to ${status}`,
+      metadata: { jobId: job._id, previousStatus, newStatus: status }
     });
 
     return successResponse(res, 200, 'Job status updated successfully', job);

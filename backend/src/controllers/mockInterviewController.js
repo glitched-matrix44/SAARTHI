@@ -1,47 +1,106 @@
 const MockInterview = require('../models/MockInterview');
+const InterviewPreparation = require('../models/InterviewPreparation');
 const UserActivity = require('../models/UserActivity');
-const aiClient = require('../services/aiClient');
+const interviewResourceEngine = require('../services/interviewResourceEngine');
 const { successResponse, errorResponse } = require('../utils/responseHandler');
 
 const startMockInterview = async (req, res, next) => {
   try {
     const userId = req.user.id || req.user._id;
-    const { role, interviewType = 'Mixed', difficulty = 'Mid-Level', totalQuestions = 5 } = req.body;
+    const {
+      company = '',
+      role,
+      interviewType = 'Mixed',
+      difficulty = 'Medium',
+      totalQuestions = 4,
+      prepSessionId = null
+    } = req.body;
 
     if (!role) {
       return errorResponse(res, 400, 'Target role is required to start mock interview');
     }
 
-    // Generate initial opening question
-    const firstQuestion = `Hello and welcome! To kick off our ${difficulty} ${interviewType} interview for the ${role} position: Can you introduce yourself, summarize your relevant core technical background, and highlight your most impactful project?`;
+    // Retrieve curated syllabus questions from the Shared Interview Resource Engine
+    const groundedResult = await interviewResourceEngine.generateGroundedQuestions({
+      company,
+      roleTitle: role,
+      difficulty,
+      count: Math.min(6, Math.max(3, parseInt(totalQuestions) || 4))
+    });
+
+    // Populate the transcript with the curated question syllabus
+    const transcript = groundedResult.questions.map((q, idx) => ({
+      questionNumber: idx + 1,
+      question: q.question,
+      category: q.category,
+      topic: q.topic,
+      expectedAnswerPoints: q.expectedAnswerPoints || [],
+      userAnswer: '',
+      isAttempted: false,
+      isMeaningful: false,
+      isRelevant: false,
+      scores: {
+        relevance: 0,
+        technicalAccuracy: 0,
+        completeness: 0,
+        clarity: 0,
+        communicationStructure: 0,
+        overall: 0
+      },
+      feedback: '',
+      strengths: [],
+      missingConcepts: [],
+      suggestedModelAnswer: q.modelAnswer || '',
+      sourceName: q.sourceName || ''
+    }));
 
     const mockInterview = await MockInterview.create({
       userId,
-      role,
+      company: groundedResult.company,
+      role: groundedResult.role,
+      prepSessionId: prepSessionId || null,
       interviewType,
       difficulty,
-      totalQuestions: Math.min(10, Math.max(3, parseInt(totalQuestions))),
+      totalQuestions: transcript.length,
       currentQuestionIndex: 1,
       status: 'in-progress',
-      transcript: [
-        {
-          questionNumber: 1,
-          question: firstQuestion,
-          userAnswer: '',
-          feedback: '',
-          suggestedModelAnswer: ''
-        }
-      ]
+      transcript
     });
 
     await UserActivity.create({
       userId,
       action: 'MOCK_INTERVIEW_STARTED',
-      description: `Started ${difficulty} mock interview for ${role}`,
+      description: `Started ${difficulty} mock interview for ${groundedResult.role} at ${groundedResult.company || 'Enterprise'}`,
       metadata: { mockInterviewId: mockInterview._id }
     });
 
     return successResponse(res, 201, 'Mock interview started', mockInterview);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const startFromPrep = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const { prepId } = req.body;
+
+    if (!prepId) {
+      return errorResponse(res, 400, 'Interview prep ID is required');
+    }
+
+    const prep = await InterviewPreparation.findOne({ _id: prepId, userId });
+    if (!prep) {
+      return errorResponse(res, 404, 'Preparation session not found');
+    }
+
+    // Call startMockInterview with the prep session's company, role, difficulty
+    req.body.company = prep.company;
+    req.body.role = prep.jobTitle;
+    req.body.prepSessionId = prep._id;
+    req.body.totalQuestions = prep.questions?.length || 4;
+
+    return startMockInterview(req, res, next);
   } catch (error) {
     next(error);
   }
@@ -52,10 +111,6 @@ const submitAnswer = async (req, res, next) => {
     const userId = req.user.id || req.user._id;
     const { id } = req.params;
     const { answer } = req.body;
-
-    if (!answer || !answer.trim()) {
-      return errorResponse(res, 400, 'Answer content is required');
-    }
 
     const mockInterview = await MockInterview.findOne({ _id: id, userId });
     if (!mockInterview) return errorResponse(res, 404, 'Mock interview not found');
@@ -70,62 +125,93 @@ const submitAnswer = async (req, res, next) => {
       return errorResponse(res, 400, 'Invalid question sequence');
     }
 
-    // Evaluate answer via AI microservice
-    const evalResult = await aiClient.evaluateMockAnswer(
-      currentQuestionEntry.question,
-      answer,
-      mockInterview.role,
-      currentIndex,
-      mockInterview.totalQuestions
-    );
+    // Multi-stage answer evaluation via Shared Resource Engine
+    const evalResult = interviewResourceEngine.evaluateCandidateResponse({
+      questionText: currentQuestionEntry.question,
+      userAnswer: answer,
+      roleTitle: mockInterview.role,
+      category: currentQuestionEntry.category || 'Technical',
+      difficulty: mockInterview.difficulty || 'Medium',
+      expectedAnswerPoints: currentQuestionEntry.expectedAnswerPoints || []
+    });
 
-    const { scores, feedback, suggestedModelAnswer, nextQuestion } = evalResult.data;
-
-    // Update current question in transcript
-    currentQuestionEntry.userAnswer = answer;
-    currentQuestionEntry.scores = scores;
-    currentQuestionEntry.feedback = feedback;
-    currentQuestionEntry.suggestedModelAnswer = suggestedModelAnswer;
+    // Update current question in transcript with strict, reliable scoring
+    currentQuestionEntry.userAnswer = answer || '';
+    currentQuestionEntry.isAttempted = evalResult.isAttempted;
+    currentQuestionEntry.isMeaningful = evalResult.isMeaningful;
+    currentQuestionEntry.isRelevant = evalResult.isRelevant;
+    currentQuestionEntry.scores = evalResult.scores;
+    currentQuestionEntry.feedback = evalResult.feedback;
+    currentQuestionEntry.strengths = evalResult.strengths || [];
+    currentQuestionEntry.missingConcepts = evalResult.missingConcepts || [];
+    if (evalResult.suggestedModelAnswer && !currentQuestionEntry.suggestedModelAnswer) {
+      currentQuestionEntry.suggestedModelAnswer = evalResult.suggestedModelAnswer;
+    }
+    currentQuestionEntry.submittedAt = new Date();
 
     // Check if more questions remain
-    if (currentIndex < mockInterview.totalQuestions && nextQuestion) {
+    if (currentIndex < mockInterview.totalQuestions) {
       mockInterview.currentQuestionIndex += 1;
-      mockInterview.transcript.push({
-        questionNumber: mockInterview.currentQuestionIndex,
-        question: nextQuestion,
-        userAnswer: '',
-        feedback: '',
-        suggestedModelAnswer: ''
-      });
     } else {
-      // Completed all questions! Compute final report
+      // Completed all questions! Compute comprehensive final report
       mockInterview.status = 'completed';
-      const allScores = mockInterview.transcript.map(t => t.scores?.overall || 75);
-      const avgScore = Math.round(allScores.reduce((a, b) => a + b, 0) / allScores.length);
+
+      const evaluatedItems = mockInterview.transcript;
+      const questionScores = evaluatedItems.map((t) => ({
+        questionNumber: t.questionNumber,
+        category: t.category,
+        score: t.scores?.overall || 0
+      }));
+
+      const totalAttempted = evaluatedItems.filter((t) => t.isAttempted && t.isMeaningful).length;
+      const unansweredCount = evaluatedItems.filter((t) => !t.isAttempted).length;
+      const meaninglessCount = evaluatedItems.filter((t) => t.isAttempted && !t.isMeaningful).length;
+
+      // Transparent average score: sum of all question scores divided by total questions
+      const scoreSum = questionScores.reduce((acc, q) => acc + q.score, 0);
+      const overallAvgScore = Math.round(scoreSum / evaluatedItems.length);
+
+      // Aggregate strengths & missing concepts
+      const allStrengths = [];
+      const allMissing = [];
+
+      evaluatedItems.forEach((t) => {
+        if (t.strengths) allStrengths.push(...t.strengths);
+        if (t.missingConcepts) allMissing.push(...t.missingConcepts);
+      });
+
+      const uniqueStrengths = [...new Set(allStrengths)].slice(0, 4);
+      const uniqueMissing = [...new Set(allMissing)].slice(0, 4);
+
+      const recommendations = [];
+      if (meaninglessCount > 0) {
+        recommendations.push('Avoid submitting placeholder characters or non-responsive answers; explain your technical thought process.');
+      }
+      if (uniqueMissing.length > 0) {
+        recommendations.push(`Deepen preparation on: ${uniqueMissing.slice(0, 2).join(' and ')}.`);
+      }
+      recommendations.push('Structure complex answers using the STAR method (Situation, Task, Action, Result) with measurable metrics.');
+      recommendations.push('State time and space complexity explicitly for algorithmic and data structure problems.');
 
       mockInterview.finalReport = {
-        overallScore: avgScore,
-        strengths: [
-          'Articulate communication with good domain terminology',
-          'Structured answer progression using practical examples',
-          'Clear technical understanding of modern web engineering'
-        ],
-        weaknesses: [
-          'Could incorporate more quantifiable metrics (KPIs, latency reductions)',
-          'Expand on system tradeoffs when explaining architecture decisions'
-        ],
-        recommendations: [
-          'Adopt the STAR methodology for behavioral and situational scenarios',
-          'Review error-boundary and distributed logging best practices'
-        ],
+        overallScore: overallAvgScore,
+        totalAttempted,
+        unansweredCount,
+        meaninglessCount,
+        questionScores,
+        correctConcepts: uniqueStrengths,
+        missingConcepts: uniqueMissing,
+        strengths: uniqueStrengths.length > 0 ? uniqueStrengths : ['Showed commitment to completing the interview practice session'],
+        weaknesses: uniqueMissing.length > 0 ? uniqueMissing : ['Elaborate with deeper architectural examples'],
+        recommendations,
         completedAt: new Date()
       };
 
       await UserActivity.create({
         userId,
         action: 'MOCK_INTERVIEW_COMPLETED',
-        description: `Completed mock interview for ${mockInterview.role} (Final Score: ${avgScore}%)`,
-        metadata: { mockInterviewId: mockInterview._id, score: avgScore }
+        description: `Completed mock interview for ${mockInterview.role} (Final Score: ${overallAvgScore}%)`,
+        metadata: { mockInterviewId: mockInterview._id, score: overallAvgScore }
       });
     }
 
@@ -159,6 +245,7 @@ const getMockInterviewById = async (req, res, next) => {
 
 module.exports = {
   startMockInterview,
+  startFromPrep,
   submitAnswer,
   getMockInterviews,
   getMockInterviewById

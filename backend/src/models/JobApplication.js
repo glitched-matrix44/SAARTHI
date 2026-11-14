@@ -95,15 +95,60 @@ const jobApplicationSchema = new mongoose.Schema(
     order: {
       type: Number,
       default: 0
-    }
+    },
+    statusHistory: [
+      {
+        status: {
+          type: String,
+          enum: ['Saved', 'Applied', 'Assessment', 'Interviewing', 'Offered', 'Rejected', 'Withdrawn'],
+          required: true
+        },
+        changedAt: {
+          type: Date,
+          default: Date.now
+        },
+        note: {
+          type: String,
+          default: ''
+        }
+      }
+    ]
   },
   {
     timestamps: true
   }
 );
 
+// Pre-save hook: automatically manage statusHistory
+jobApplicationSchema.pre('save', function (next) {
+  if (this.isNew) {
+    if (!this.statusHistory || this.statusHistory.length === 0) {
+      this.statusHistory = [
+        {
+          status: this.status || 'Saved',
+          changedAt: this.appliedDate || new Date(),
+          note: 'Initial application creation'
+        }
+      ];
+    }
+  } else if (this.isModified('status')) {
+    const history = this.statusHistory || [];
+    const lastEntry = history.length > 0 ? history[history.length - 1] : null;
+    if (!lastEntry || lastEntry.status !== this.status) {
+      history.push({
+        status: this.status,
+        changedAt: new Date(),
+        note: `Status updated to ${this.status}`
+      });
+      this.statusHistory = history;
+    }
+  }
+  next();
+});
+
 // Compound index for user and status for high-speed Kanban and analytics queries
 jobApplicationSchema.index({ userId: 1, status: 1 });
 jobApplicationSchema.index({ userId: 1, company: 1 });
+jobApplicationSchema.index({ userId: 1, 'statusHistory.status': 1 });
 
 module.exports = mongoose.model('JobApplication', jobApplicationSchema);

@@ -33,7 +33,10 @@ const interviewPreparationSchema = new mongoose.Schema(
           enum: ['Easy', 'Medium', 'Hard'],
           default: 'Medium'
         },
+        topic: { type: String, default: '' },
         question: { type: String, required: true },
+        expectedAnswerPoints: [{ type: String }],
+        followUpQuestions: [{ type: String }],
         starFramework: {
           situation: String,
           task: String,
@@ -42,6 +45,11 @@ const interviewPreparationSchema = new mongoose.Schema(
         },
         modelAnswer: String,
         tips: String,
+        sourceName: { type: String, default: '' },
+        sourceUrl: { type: String, default: '' },
+        resourceType: { type: String, default: 'Curated Guide' },
+        groundedInCuratedResource: { type: Boolean, default: false },
+        disclosedLimitation: { type: String, default: null },
         savedByUser: { type: Boolean, default: false }
       }
     ]

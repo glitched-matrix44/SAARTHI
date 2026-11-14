@@ -34,12 +34,39 @@ const getDashboardStats = async (req, res, next) => {
       }
     });
 
-    // Conversion calculations
-    // Interview conversion rate = (Interviews + Offers) / (Applied + Assessments + Interviews + Offers + Rejected) * 100
-    const nonSavedTotal = counts.applied + counts.assessment + counts.interviewing + counts.offered + counts.rejected;
-    const interviewCount = counts.interviewing + counts.offered;
-    const interviewConversionRate = nonSavedTotal > 0 ? ((interviewCount / nonSavedTotal) * 100).toFixed(1) : 0;
-    const offerConversionRate = interviewCount > 0 ? ((counts.offered / interviewCount) * 100).toFixed(1) : 0;
+    // Lifetime Conversion calculations based on statusHistory
+    const lifetimeReach = await JobApplication.aggregate([
+      { $match: { userId } },
+      {
+        $project: {
+          hasEverInterviewed: {
+            $or: [
+              { $in: ['$status', ['Interviewing', 'Offered']] },
+              { $in: ['Interviewing', { $ifNull: ['$statusHistory.status', []] }] }
+            ]
+          },
+          hasEverOffered: {
+            $or: [
+              { $eq: ['$status', 'Offered'] },
+              { $in: ['Offered', { $ifNull: ['$statusHistory.status', []] }] }
+            ]
+          }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          everInterviewed: { $sum: { $cond: ['$hasEverInterviewed', 1, 0] } },
+          everOffered: { $sum: { $cond: ['$hasEverOffered', 1, 0] } }
+        }
+      }
+    ]);
+
+    const everInterviewedCount = lifetimeReach[0]?.everInterviewed || (counts.interviewing + counts.offered);
+    const everOfferedCount = lifetimeReach[0]?.everOffered || counts.offered;
+
+    const interviewConversionRate = counts.total > 0 ? parseFloat(((everInterviewedCount / counts.total) * 100).toFixed(1)) : 0;
+    const offerConversionRate = counts.total > 0 ? parseFloat(((everOfferedCount / counts.total) * 100).toFixed(1)) : 0;
 
     // Upcoming interviews
     const upcomingInterviews = await CalendarEvent.find({

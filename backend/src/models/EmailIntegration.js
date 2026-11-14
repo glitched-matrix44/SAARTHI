@@ -12,6 +12,11 @@ const emailIntegrationSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    googleEmail: {
+      type: String,
+      default: null
+    },
+    // Tokens stored with select:false so they never appear in default queries
     accessToken: {
       type: String,
       default: null,
@@ -26,11 +31,13 @@ const emailIntegrationSchema = new mongoose.Schema(
     lastSyncedAt: Date,
     detectedEmails: [
       {
-        emailId: String,
+        emailId: { type: String, required: true },
         from: String,
         subject: String,
+        snippet: String,
         date: Date,
         detectedCompany: String,
+        emailLabel: String,
         suggestedStatus: {
           type: String,
           enum: ['Applied', 'Assessment', 'Interviewing', 'Offered', 'Rejected']

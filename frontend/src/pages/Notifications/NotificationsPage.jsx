@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../services/api';
 import Card from '../../components/common/Card';
 import Button from '../../components/common/Button';
@@ -17,20 +18,26 @@ import {
   Trash2,
   Check,
   X,
-  Plus
+  Plus,
+  RefreshCw,
+  ExternalLink,
+  ShieldAlert,
+  AlertCircle
 } from 'lucide-react';
 import { formatDate } from '../../utils/formatDate';
 
 const NotificationsPage = () => {
-  const { notifications, markAsRead, markAllAsRead, refreshNotifications } = useNotification();
+  const { notifications, markAsRead, markAllAsRead, refreshNotifications, showToast } = useNotification();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [reminders, setReminders] = useState([]);
-  const [emailStatus, setEmailStatus] = useState(null);
+  const [integrationStatus, setIntegrationStatus] = useState(null);
   const [isReminderModalOpen, setIsReminderModalOpen] = useState(false);
   const [reminderTitle, setReminderTitle] = useState('');
   const [reminderDueDate, setReminderDueDate] = useState('');
   const [reminderType, setReminderType] = useState('follow-up');
   const [loading, setLoading] = useState(true);
-  const { showToast } = useNotification();
+  const [scanning, setScanning] = useState(false);
+  const [connecting, setConnecting] = useState(false);
 
   const fetchData = async () => {
     try {
@@ -39,9 +46,9 @@ const NotificationsPage = () => {
         api.get('/integrations/status')
       ]);
       setReminders(remRes.data.data || []);
-      setEmailStatus(intRes.data.data);
+      setIntegrationStatus(intRes.data.data);
     } catch (err) {
-      // ignore
+      console.error('Data fetch error:', err);
     } finally {
       setLoading(false);
     }
@@ -49,7 +56,78 @@ const NotificationsPage = () => {
 
   useEffect(() => {
     fetchData();
+
+    // Check query params for OAuth redirect results
+    const connected = searchParams.get('gmail_connected');
+    const email = searchParams.get('email');
+    const error = searchParams.get('gmail_error');
+
+    if (connected === 'true') {
+      showToast(`Successfully connected Gmail${email ? ` (${email})` : ''}`, 'success');
+      searchParams.delete('gmail_connected');
+      searchParams.delete('email');
+      setSearchParams(searchParams, { replace: true });
+    } else if (error) {
+      showToast(`Gmail connection error: ${error}`, 'error');
+      searchParams.delete('gmail_error');
+      setSearchParams(searchParams, { replace: true });
+    }
   }, []);
+
+  const handleConnectGmail = async () => {
+    setConnecting(true);
+    try {
+      const res = await api.get('/integrations/google/auth-url');
+      if (res.data.data?.authUrl) {
+        window.location.href = res.data.data.authUrl;
+      }
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Could not initiate Google authorization';
+      showToast(msg, 'error');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    if (!window.confirm('Disconnect your Gmail account from ApplyIQ?')) return;
+    try {
+      await api.post('/integrations/google/disconnect');
+      showToast('Gmail account disconnected', 'info');
+      fetchData();
+    } catch (err) {
+      showToast('Failed to disconnect Gmail', 'error');
+    }
+  };
+
+  const handleScanInbox = async () => {
+    if (!integrationStatus?.googleConnected) {
+      showToast('Please connect your Google account first', 'warning');
+      return;
+    }
+    setScanning(true);
+    try {
+      const res = await api.post('/integrations/gmail/scan');
+      showToast(res.data.message || 'Inbox scan complete', 'success');
+      fetchData();
+      refreshNotifications();
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Failed to scan inbox';
+      showToast(msg, 'error');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleEmailDecision = async (emailId, decision) => {
+    try {
+      await api.post('/integrations/gmail/decision', { emailId, decision });
+      showToast(`Update ${decision === 'accept' ? 'approved & applied' : 'dismissed'}`, 'success');
+      fetchData();
+    } catch (err) {
+      showToast('Failed to process approval', 'error');
+    }
+  };
 
   const handleCreateReminder = async (e) => {
     e.preventDefault();
@@ -81,28 +159,7 @@ const NotificationsPage = () => {
     }
   };
 
-  const handleEmailDecision = async (emailId, decision) => {
-    try {
-      await api.post('/integrations/gmail/decision', { emailId, decision });
-      showToast(`Update ${decision === 'accept' ? 'approved & applied' : 'dismissed'}`, 'success');
-      fetchData();
-    } catch (err) {
-      showToast('Failed to process approval', 'error');
-    }
-  };
-
-  const handleScanInbox = async () => {
-    try {
-      const res = await api.post('/integrations/gmail/scan');
-      showToast('Inbox scan completed for job emails', 'info');
-      fetchData();
-      refreshNotifications();
-    } catch (err) {
-      showToast('Failed to scan inbox', 'error');
-    }
-  };
-
-  const pendingEmailProposals = (emailStatus?.detectedEmails || []).filter(
+  const pendingEmailProposals = (integrationStatus?.detectedEmails || []).filter(
     (e) => e.userActionTaken === 'pending'
   );
 
@@ -111,18 +168,36 @@ const NotificationsPage = () => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Notifications & Smart Reminders
+            Notifications &amp; Integrations
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            BullMQ background alert schedule, follow-up deadlines, and email intelligence approvals.
+            Real Gmail intelligence, human-in-the-loop application status approval, and follow-up deadlines.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={handleScanInbox}>
-            <Mail className="w-4 h-4 mr-1.5" />
-            Scan Gmail Inbox
-          </Button>
+          {integrationStatus?.googleConnected ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleScanInbox}
+              disabled={scanning}
+            >
+              <RefreshCw className={`w-4 h-4 mr-1.5 ${scanning ? 'animate-spin' : ''}`} />
+              {scanning ? 'Scanning Inbox...' : 'Scan Gmail Inbox'}
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleConnectGmail}
+              disabled={connecting}
+            >
+              <Mail className="w-4 h-4 mr-1.5" />
+              {connecting ? 'Redirecting...' : 'Connect Gmail'}
+            </Button>
+          )}
+
           <Button size="sm" onClick={() => setIsReminderModalOpen(true)}>
             <Plus className="w-4 h-4 mr-1.5" />
             Set Reminder
@@ -130,33 +205,113 @@ const NotificationsPage = () => {
         </div>
       </div>
 
+      {/* Gmail Integration Status Banner */}
+      <Card className="border border-slate-200 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className={`p-2 rounded-xl mt-0.5 ${integrationStatus?.googleConnected ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-400'}`}>
+              <Mail className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                  Gmail Integration (Read-Only)
+                </span>
+                {integrationStatus?.googleConnected ? (
+                  <Badge variant="success">Connected</Badge>
+                ) : (
+                  <Badge variant="neutral">Not Connected</Badge>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {integrationStatus?.googleConnected
+                  ? `Authorized as ${integrationStatus.googleEmail || 'Google User'}. Last scanned: ${integrationStatus.lastSyncedAt ? formatDate(integrationStatus.lastSyncedAt) : 'Never'}.`
+                  : 'Connect your Gmail account using official Google OAuth to detect interview invitations, assessments, and status updates directly from hiring teams.'}
+              </p>
+              {!integrationStatus?.credentialsConfigured && !integrationStatus?.googleConnected && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1 mt-1 font-medium">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  OAuth credentials not set in backend .env (GOOGLE_CLIENT_ID &amp; GOOGLE_CLIENT_SECRET).
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {integrationStatus?.googleConnected ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={handleScanInbox}
+                  disabled={scanning}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${scanning ? 'animate-spin' : ''}`} />
+                  Scan Now
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleDisconnectGmail}
+                >
+                  Disconnect
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={handleConnectGmail}
+                disabled={connecting}
+              >
+                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                Connect Google Account
+              </Button>
+            )}
+          </div>
+        </div>
+      </Card>
+
       {/* Human-in-the-Loop Email Status Approval Banner (Module 10) */}
       {pendingEmailProposals.length > 0 && (
         <Card className="border-l-4 border-l-blue-500 bg-blue-50/40 dark:bg-blue-950/20">
           <div className="flex items-center gap-2 mb-2 text-blue-700 dark:text-blue-300 font-bold text-sm">
             <Mail className="w-4 h-4" />
-            Gmail Application Status Updates Detected (Human-in-the-Loop Approval Required)
+            Detected Recruitment Emails (Human-in-the-Loop Approval Required)
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 mb-3">
-            ApplyIQ detected candidate emails from hiring teams. Please confirm whether to update the status in your tracker:
+            ApplyIQ identified authentic hiring communications. Review the suggested status change before updating your tracker:
           </p>
 
           <div className="space-y-2.5">
             {pendingEmailProposals.map((item) => (
               <div
                 key={item.emailId}
-                className="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                className="p-3.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-sm"
               >
                 <div>
-                  <span className="font-bold text-slate-900 dark:text-slate-100 block">
-                    {item.subject}
-                  </span>
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                      {item.subject}
+                    </span>
+                    {item.emailLabel && (
+                      <Badge variant={item.suggestedStatus === 'Offered' ? 'success' : item.suggestedStatus === 'Rejected' ? 'danger' : 'info'}>
+                        {item.emailLabel}
+                      </Badge>
+                    )}
+                  </div>
                   <span className="text-slate-500 dark:text-slate-400">
-                    From: {item.from} &bull; Proposes moving <strong className="text-primary-600">{item.detectedCompany}</strong> to <strong className="text-emerald-600">{item.suggestedStatus}</strong>
+                    From: {item.from} &bull; Company: <strong className="text-primary-600">{item.detectedCompany}</strong>
+                    {' '}➔ Suggested Status: <strong className="text-emerald-600">{item.suggestedStatus}</strong>
                   </span>
+                  {item.snippet && (
+                    <p className="text-[11px] text-slate-400 mt-1 italic line-clamp-1">
+                      "{item.snippet}"
+                    </p>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <Button
                     size="sm"
                     variant="primary"
@@ -231,7 +386,7 @@ const NotificationsPage = () => {
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-amber-500" />
               <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                Scheduled Reminders & Follow-Ups
+                Scheduled Reminders &amp; Deadlines
               </h3>
             </div>
             <span className="text-xs text-slate-400">{reminders.length} Active</span>

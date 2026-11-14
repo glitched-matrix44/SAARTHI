@@ -9,6 +9,7 @@ const connectDB = require('./config/db');
 const { initRedis } = require('./config/redis');
 const { startReminderWorker } = require('./workers/reminderWorker');
 const reminderScheduler = require('./services/reminderScheduler');
+const interviewResourceEngine = require('./services/interviewResourceEngine');
 const logger = require('./utils/logger');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
 const { apiLimiter } = require('./middleware/rateLimiter');
@@ -27,6 +28,7 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const integrationRoutes = require('./routes/integrationRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
 const documentRoutes = require('./routes/documentRoutes');
+const resourceAdminRoutes = require('./routes/resourceAdminRoutes');
 
 const app = express();
 
@@ -75,6 +77,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/integrations', integrationRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/documents', documentRoutes);
+app.use('/api/resources', resourceAdminRoutes);
 
 // Error Handling Middleware
 app.use(notFound);
@@ -88,6 +91,8 @@ const startServer = async () => {
   initRedis();
   startReminderWorker();
   reminderScheduler.initCronScheduler();
+  // Seed curated company-role interview intelligence data
+  await interviewResourceEngine.seedCuratedData();
 
   app.listen(PORT, () => {
     logger.info(`[Server] ApplyIQ Backend running in ${process.env.NODE_ENV || 'development'} on port ${PORT}`);
