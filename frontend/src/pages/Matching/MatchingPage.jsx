@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
 import api from '../../services/api';
 import Card from '../../components/common/Card';
 import Button from '../../components/common/Button';
@@ -13,10 +14,14 @@ import {
   AlertCircle,
   Lightbulb,
   Sparkles,
-  History
+  History,
+  FileText,
+  Upload,
+  ArrowRight
 } from 'lucide-react';
 
 const MatchingPage = () => {
+  const navigate = useNavigate();
   const [resumes, setResumes] = useState([]);
   const [selectedResumeId, setSelectedResumeId] = useState('');
   const [jobTitle, setJobTitle] = useState('');
@@ -24,33 +29,48 @@ const MatchingPage = () => {
   const [matchingResult, setMatchingResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingResumes, setLoadingResumes] = useState(true);
   const { showToast } = useNotification();
 
   useEffect(() => {
-    const fetchData = async () => {
+    const fetchResumes = async () => {
+      setLoadingResumes(true);
       try {
-        const [resumesRes, historyRes] = await Promise.all([
-          api.get('/resumes'),
-          api.get('/ai/matching/history')
-        ]);
-        const rList = resumesRes.data.data || [];
+        const res = await api.get('/resumes');
+        const rList = res.data?.data || [];
         setResumes(rList);
         if (rList.length > 0) {
           const primary = rList.find((r) => r.isPrimary) || rList[0];
           setSelectedResumeId(primary._id);
         }
-        setHistory(historyRes.data.data || []);
       } catch (err) {
-        showToast('Error loading matching history', 'error');
+        showToast('Error loading your resumes', 'error');
+      } finally {
+        setLoadingResumes(false);
       }
     };
-    fetchData();
+
+    const fetchHistory = async () => {
+      try {
+        const res = await api.get('/ai/matching/history');
+        setHistory(res.data?.data || []);
+      } catch (err) {
+        // Non-blocking history load
+      }
+    };
+
+    fetchResumes();
+    fetchHistory();
   }, []);
 
   const handleMatch = async (e) => {
     e.preventDefault();
-    if (!selectedResumeId || !jobDescription) {
-      showToast('Please select a resume and paste a job description', 'error');
+    if (!selectedResumeId) {
+      showToast('Please select a resume to match', 'error');
+      return;
+    }
+    if (!jobDescription.trim()) {
+      showToast('Please paste a job description', 'error');
       return;
     }
 
@@ -58,18 +78,20 @@ const MatchingPage = () => {
     try {
       const res = await api.post('/ai/matching/analyze', {
         resumeId: selectedResumeId,
-        jobTitle,
-        jobDescription
+        jobTitle: jobTitle.trim(),
+        jobDescription: jobDescription.trim()
       });
       setMatchingResult(res.data.data);
       setHistory((prev) => [res.data.data, ...prev]);
       showToast('Job matching analysis completed!', 'success');
     } catch (err) {
-      showToast('Failed to analyze match', 'error');
+      showToast(err.response?.data?.message || 'Failed to analyze match', 'error');
     } finally {
       setIsLoading(false);
     }
   };
+
+  const selectedResume = resumes.find((r) => r._id === selectedResumeId);
 
   return (
     <div className="space-y-6">
@@ -89,19 +111,50 @@ const MatchingPage = () => {
             <form onSubmit={handleMatch} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Select Resume to Match
+                  Select Resume to Match *
                 </label>
-                <select
-                  value={selectedResumeId}
-                  onChange={(e) => setSelectedResumeId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200"
-                >
-                  {resumes.map((r) => (
-                    <option key={r._id} value={r._id}>
-                      {r.filename} {r.isPrimary ? '(Primary)' : ''}
-                    </option>
-                  ))}
-                </select>
+                {loadingResumes ? (
+                  <Skeleton className="h-10 w-full rounded-xl" />
+                ) : resumes.length === 0 ? (
+                  <div className="p-3.5 rounded-xl border border-dashed border-amber-300 dark:border-amber-700/50 bg-amber-50/60 dark:bg-amber-950/20 text-xs text-amber-800 dark:text-amber-300 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <p>No resumes uploaded yet. Upload your resume first to run semantic matching.</p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      className="w-full text-xs"
+                      onClick={() => navigate('/resume')}
+                    >
+                      <Upload className="w-3.5 h-3.5 mr-1.5" />
+                      Go to Resume Management
+                    </Button>
+                  </div>
+                ) : (
+                  <div>
+                    <select
+                      value={selectedResumeId}
+                      onChange={(e) => setSelectedResumeId(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-primary-500"
+                    >
+                      {resumes.map((r) => (
+                        <option key={r._id} value={r._id}>
+                          {r.filename} {r.isPrimary ? '★ (Primary)' : ''} ({new Date(r.createdAt).toLocaleDateString()})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedResume && (
+                      <p className="mt-1 text-[11px] text-slate-400 flex items-center gap-1">
+                        <FileText className="w-3 h-3 text-primary-500" />
+                        Active: <span className="font-medium text-slate-600 dark:text-slate-300">{selectedResume.filename}</span>
+                        {selectedResume.isPrimary && <span className="text-emerald-500 font-semibold">• Primary</span>}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <Input
@@ -125,7 +178,12 @@ const MatchingPage = () => {
                 />
               </div>
 
-              <Button type="submit" className="w-full" isLoading={isLoading}>
+              <Button
+                type="submit"
+                className="w-full"
+                isLoading={isLoading}
+                disabled={loadingResumes || resumes.length === 0}
+              >
                 <Target className="w-4 h-4 mr-2" />
                 Analyze Compatibility
               </Button>
@@ -223,14 +281,18 @@ const MatchingPage = () => {
                     </h4>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {matchingResult.matchedSkills?.map((s, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
-                      >
-                        {s}
-                      </span>
-                    ))}
+                    {matchingResult.matchedSkills?.length === 0 ? (
+                      <span className="text-xs text-slate-400 italic">No specific direct skill overlap detected</span>
+                    ) : (
+                      matchingResult.matchedSkills?.map((s, idx) => (
+                        <span
+                          key={idx}
+                          className="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                        >
+                          {s}
+                        </span>
+                      ))
+                    )}
                   </div>
                 </Card>
 
@@ -242,14 +304,18 @@ const MatchingPage = () => {
                     </h4>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {matchingResult.missingSkills?.map((s, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2 py-0.5 rounded-full text-xs font-medium bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
-                      >
-                        {s}
-                      </span>
-                    ))}
+                    {matchingResult.missingSkills?.length === 0 ? (
+                      <span className="text-xs text-slate-400 italic">No major skill gaps identified</span>
+                    ) : (
+                      matchingResult.missingSkills?.map((s, idx) => (
+                        <span
+                          key={idx}
+                          className="px-2 py-0.5 rounded-full text-xs font-medium bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                        >
+                          {s}
+                        </span>
+                      ))
+                    )}
                   </div>
                 </Card>
               </div>

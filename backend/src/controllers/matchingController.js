@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const JobMatch = require('../models/JobMatch');
 const Resume = require('../models/Resume');
 const JobApplication = require('../models/JobApplication');
@@ -10,23 +11,33 @@ const analyzeJobMatch = async (req, res, next) => {
     const userId = req.user.id || req.user._id;
     const { resumeId, jobId, jobTitle, jobDescription } = req.body;
 
-    if (!resumeId || !jobDescription) {
+    if (!resumeId || !jobDescription || !jobDescription.trim()) {
       return errorResponse(res, 400, 'Resume ID and Job Description are required for matching');
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(resumeId)) {
+      return errorResponse(res, 400, 'Invalid Resume ID format');
     }
 
     const resume = await Resume.findOne({ _id: resumeId, userId });
     if (!resume) return errorResponse(res, 404, 'Resume not found');
 
+    const resumeData = {
+      ...(resume.parsedData?.toObject ? resume.parsedData.toObject() : (resume.parsedData || {})),
+      rawText: resume.rawText || '',
+      filename: resume.filename
+    };
+
     // Call AI Matching Service
-    const aiResult = await aiClient.matchJob(resume.parsedData, jobDescription, jobTitle || 'Target Position');
+    const aiResult = await aiClient.matchJob(resumeData, jobDescription.trim(), jobTitle || 'Target Position');
     const matchData = aiResult.data;
 
     const jobMatch = await JobMatch.create({
       userId,
       resumeId: resume._id,
-      jobId: jobId || null,
+      jobId: (jobId && mongoose.Types.ObjectId.isValid(jobId)) ? jobId : null,
       jobTitle: jobTitle || 'Target Position',
-      jobDescription,
+      jobDescription: jobDescription.trim(),
       overallMatchScore: matchData.overallMatchScore,
       breakdown: matchData.breakdown,
       matchedSkills: matchData.matchedSkills,

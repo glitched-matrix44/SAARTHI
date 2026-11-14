@@ -101,26 +101,117 @@ const aiService = {
       const response = await aiApiClient.post('/api/matching/analyze', { resumeData, jobDescription, jobTitle });
       return response.data;
     } catch (err) {
-      logger.warn(`AI Microservice matchJob failed: ${err.message}. Using fallback semantic similarity.`);
+      logger.warn(`AI Microservice matchJob failed: ${err.message}. Using built-in semantic analysis engine.`);
+      
+      const commonTechSkills = [
+        'javascript', 'typescript', 'python', 'java', 'c++', 'c#', 'golang', 'rust', 'ruby', 'php',
+        'react', 'angular', 'vue', 'next.js', 'node.js', 'nodejs', 'express', 'nest.js', 'django', 'flask',
+        'fastapi', 'spring boot', 'html5', 'css3', 'tailwind css', 'bootstrap', 'sass', 'redux', 'graphql',
+        'rest apis', 'rest api', 'sql', 'mongodb', 'postgresql', 'mysql', 'redis', 'elasticsearch', 'prisma',
+        'docker', 'kubernetes', 'aws', 'gcp', 'azure', 'ci/cd', 'git', 'github', 'linux', 'microservices',
+        'unit testing', 'jest', 'cypress', 'terraform', 'kafka', 'rabbitmq'
+      ];
+
+      const jdLower = (jobDescription || '').toLowerCase();
+      
+      // Extract resume skills
+      const parsedSkills = (resumeData?.skills?.technical || []).map(s => String(s).toLowerCase().trim());
+      const rawTextLower = (resumeData?.rawText || '').toLowerCase();
+      
+      // Also scan raw text for tech skills
+      const resumeFoundSkills = new Set(parsedSkills);
+      commonTechSkills.forEach(skill => {
+        const regex = new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        if (regex.test(rawTextLower)) {
+          resumeFoundSkills.add(skill);
+        }
+      });
+
+      // Extract skills from JD
+      const jdFoundSkills = new Set();
+      commonTechSkills.forEach(skill => {
+        const regex = new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        if (regex.test(jdLower)) {
+          jdFoundSkills.add(skill);
+        }
+      });
+
+      const matchedSkills = [];
+      const missingSkills = [];
+
+      jdFoundSkills.forEach(skill => {
+        const formatted = skill.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+        if (resumeFoundSkills.has(skill)) {
+          matchedSkills.push(formatted);
+        } else {
+          missingSkills.push(formatted);
+        }
+      });
+
+      // Technical Score calculation
+      let techScore = 70;
+      if (jdFoundSkills.size > 0) {
+        techScore = Math.round((matchedSkills.length / jdFoundSkills.size) * 100);
+      } else if (matchedSkills.length > 0) {
+        techScore = Math.min(90, 50 + matchedSkills.length * 8);
+      }
+
+      // Token overlap
+      const tokenize = (text) => new Set((text || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || []);
+      const resumeTokens = tokenize(resumeData?.rawText || JSON.stringify(resumeData || {}));
+      const jdTokens = tokenize(jobDescription);
+      
+      let intersectionCount = 0;
+      jdTokens.forEach(token => {
+        if (resumeTokens.has(token)) intersectionCount++;
+      });
+      const tokenOverlap = jdTokens.size > 0 ? (intersectionCount / jdTokens.size) : 0.5;
+      const semanticSimilarity = Math.min(95, Math.max(20, Math.round(tokenOverlap * 100 * 1.3)));
+
+      // Experience & education scores
+      const experienceCount = (resumeData?.experience || []).length;
+      const experienceRelevanceScore = experienceCount > 0 ? Math.min(90, 60 + experienceCount * 10) : 50;
+      const educationScore = (resumeData?.education || []).length > 0 ? 85 : 65;
+      const keywordMatchScore = Math.round((techScore + semanticSimilarity) / 2);
+
+      // Overall weighted match score
+      const overallMatchScore = Math.min(98, Math.max(15, Math.round(
+        techScore * 0.35 +
+        semanticSimilarity * 0.30 +
+        keywordMatchScore * 0.20 +
+        experienceRelevanceScore * 0.10 +
+        educationScore * 0.05
+      )));
+
+      const matchedSummary = matchedSkills.slice(0, 4).join(', ') || 'general qualifications';
+      const missingSummary = missingSkills.slice(0, 4).join(', ') || 'target niche tools';
+
+      const explanation = `Evaluated against ${jobTitle || 'target role'}: Match score is ${overallMatchScore}%. ` +
+        `Your profile aligns in ${matchedSummary}. Focus on addressing gaps in: ${missingSummary}.`;
+
+      const recommendations = [];
+      if (missingSkills.length > 0) {
+        recommendations.push(`Demonstrate familiarity or projects involving: ${missingSkills.slice(0, 3).join(', ')}.`);
+      }
+      recommendations.push('Tailor your experience section with action verbs and quantifiable results matching the job description.');
+      recommendations.push('Ensure prominent technical tools mentioned in the job post appear in your skills list.');
+
       return {
         success: true,
         data: {
-          overallMatchScore: 78,
+          overallMatchScore,
           breakdown: {
-            technicalSkillScore: 82,
-            experienceRelevanceScore: 75,
-            educationScore: 85,
-            keywordMatchScore: 72,
-            semanticSimilarity: 76
+            technicalSkillScore: techScore,
+            experienceRelevanceScore,
+            educationScore,
+            keywordMatchScore,
+            semanticSimilarity
           },
-          matchedSkills: ['JavaScript', 'React', 'Node.js', 'REST APIs', 'Git'],
-          missingSkills: ['Docker', 'AWS', 'CI/CD Pipelines'],
-          keywordGaps: ['Microservices Architecture', 'Unit Testing', 'Kubernetes'],
-          explanation: 'Your profile demonstrates strong alignment with frontend and backend fundamentals. Adding containerization and cloud deployment keywords will substantially improve applicant ranking.',
-          recommendations: [
-            'Highlight containerization experience (Docker/Compose) in project summaries.',
-            'Add measurable outcomes to your recent backend API contributions.'
-          ]
+          matchedSkills,
+          missingSkills,
+          keywordGaps: missingSkills.map(s => `Hands-on ${s}`),
+          explanation,
+          recommendations
         }
       };
     }

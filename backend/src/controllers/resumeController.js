@@ -81,7 +81,7 @@ const uploadResume = async (req, res, next) => {
 const getResumes = async (req, res, next) => {
   try {
     const userId = req.user.id || req.user._id;
-    const resumes = await Resume.find({ userId }).sort({ createdAt: -1 });
+    const resumes = await Resume.find({ userId }).sort({ isPrimary: -1, createdAt: -1 });
     return successResponse(res, 200, 'Resumes retrieved', resumes);
   } catch (error) {
     next(error);
