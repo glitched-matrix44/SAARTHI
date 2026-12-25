@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import api from '../../services/api';
 import Card from '../../components/common/Card';
@@ -7,6 +7,7 @@ import Badge from '../../components/common/Badge';
 import Input from '../../components/common/Input';
 import Skeleton from '../../components/common/Skeleton';
 import EmptyState from '../../components/common/EmptyState';
+import ScoringBreakdownDrawer from '../../components/common/ScoringBreakdownDrawer';
 import { useNotification } from '../../context/NotificationContext';
 import {
   Video,
@@ -61,7 +62,9 @@ const MockInterviewPage = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [history, setHistory] = useState([]);
+  const [savedPreps, setSavedPreps] = useState([]);
   const [autoStartFromPrep] = useState(!!locationState.prepSessionId);
+  const autoStartRanRef = useRef(false);
   const { showToast } = useNotification();
 
   const fetchHistory = async () => {
@@ -73,10 +76,21 @@ const MockInterviewPage = () => {
     }
   };
 
+  const fetchSavedPreps = async () => {
+    try {
+      const res = await api.get('/ai/interviews/saved');
+      setSavedPreps(Array.isArray(res.data?.data) ? res.data.data : []);
+    } catch (err) {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     fetchHistory();
-    // Auto-start from "Practice What You Prepared"
-    if (locationState.prepSessionId) {
+    fetchSavedPreps();
+    // Guard with ref so React StrictMode never double-launches or double-toasts
+    if (locationState.prepSessionId && !autoStartRanRef.current) {
+      autoStartRanRef.current = true;
       startFromPrepSession(locationState.prepSessionId);
     }
   }, []);
@@ -186,11 +200,11 @@ const MockInterviewPage = () => {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-          AI Mock Interview & Evaluation Simulator
+        <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+          Mock Interview
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Engage in interactive text-based simulated interviews with real-time, rubric-based scoring.
+          Practice answering interview questions with automated feedback.
         </p>
       </div>
 
@@ -198,6 +212,39 @@ const MockInterviewPage = () => {
         /* Configuration Screen */
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Card className="lg:col-span-2">
+            {savedPreps.length > 0 && (
+              <div className="mb-6 pb-5 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between mb-2.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-primary-600 dark:text-primary-400 flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Quick Launch from Saved Prep Banks
+                  </h4>
+                  <span className="text-[10px] text-slate-400">Tests your exact saved questions</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {savedPreps.slice(0, 6).map((prep) => (
+                    <button
+                      key={prep._id}
+                      type="button"
+                      disabled={isStarting}
+                      onClick={() => startFromPrepSession(prep._id)}
+                      className="text-left p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-primary-500 hover:bg-primary-50/50 dark:hover:bg-primary-950/30 transition-all flex items-center justify-between gap-2"
+                    >
+                      <div className="overflow-hidden">
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block truncate">
+                          {prep.jobTitle}{prep.company && prep.company !== 'General' ? ` @ ${prep.company}` : ''}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {prep.difficulty || 'Medium'} · {prep.questions?.length || 0} Qs
+                        </span>
+                      </div>
+                      <ArrowRight className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <h3 className="font-bold text-base text-slate-900 dark:text-slate-100 mb-1">
               Configure Your Practice Interview
             </h3>
@@ -306,9 +353,11 @@ const MockInterviewPage = () => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <Badge variant="success" className="mb-2">Interview Completed</Badge>
-                <h2 className="text-2xl font-extrabold">
-                  {activeInterview.role}
-                  {activeInterview.company && ` @ ${activeInterview.company}`} — Performance Report
+                <h2 className="text-2xl font-bold">
+                  {activeInterview.company
+                    ? `${activeInterview.role} @ ${activeInterview.company}`
+                    : `${activeInterview.role} (General Practice)`}{' '}
+                  — Performance Report
                 </h2>
                 <p className="text-xs text-slate-200 mt-1">
                   Strictly rubric-graded across relevance, accuracy, completeness, clarity, and structure.
@@ -411,6 +460,21 @@ const MockInterviewPage = () => {
             </Card>
           </div>
 
+          {/* Scoring Formula & Breakdown Drawer */}
+          <ScoringBreakdownDrawer
+            title="View Scoring Formula & Breakdown"
+            formula="Overall = 40% Technical Accuracy + 30% Depth & Completeness + 20% Clarity & Structure + 10% Trade-offs & Edge Cases"
+            items={[
+              { label: 'Answered Questions', value: Math.round(((activeInterview.finalReport?.totalAttempted ?? 0) / Math.max(1, activeInterview.totalQuestions || 1)) * 100), detail: `${activeInterview.finalReport?.totalAttempted ?? 0} of ${activeInterview.totalQuestions} questions had meaningful responses.` },
+              { label: 'Overall Average Score', value: activeInterview.finalReport?.overallScore ?? 0, detail: 'Transparent mean of every individual question score (unanswered and gibberish count as 0%).' }
+            ]}
+            notes={[
+              'Empty, numeric ("123"), or "I don\'t know" answers receive 0 / 100.',
+              'Superficial 1-sentence replies (< 15 words) are capped at 15 / 100.',
+              'Scores of 80+ require strong concept coverage plus explicit trade-offs or edge cases.'
+            ]}
+          />
+
           {/* Recommendations */}
           {activeInterview.finalReport?.recommendations?.length > 0 && (
             <Card>
@@ -483,9 +547,11 @@ const MockInterviewPage = () => {
               <Badge variant="primary">
                 Question {currentIdx} of {activeInterview.totalQuestions}
               </Badge>
-              {activeInterview.company && (
-                <Badge variant="default">{activeInterview.company} · {activeInterview.role}</Badge>
-              )}
+              <Badge variant="default">
+                {activeInterview.company
+                  ? `${activeInterview.company} · ${activeInterview.role}`
+                  : `${activeInterview.role} (General Practice)`}
+              </Badge>
               {currentQuestionEntry?.category && (
                 <Badge variant="warning">{currentQuestionEntry.category}</Badge>
               )}
@@ -524,8 +590,8 @@ const MockInterviewPage = () => {
                   </div>
                 )}
 
-                {/* Real-time Feedback Card */}
-                {(t.feedback || t.scores?.overall !== undefined) && (
+                {/* Real-time Feedback Card — only show AFTER user actually submits or skips */}
+                {(t.feedback || t.isAttempted || t.submittedAt) && (
                   <div className="p-4 rounded-xl bg-slate-100/70 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">

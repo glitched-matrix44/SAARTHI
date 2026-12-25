@@ -1,3 +1,4 @@
+const jwt = require('jsonwebtoken');
 const EmailIntegration = require('../models/EmailIntegration');
 const CalendarEvent = require('../models/CalendarEvent');
 const emailService = require('../services/emailService');
@@ -44,15 +45,17 @@ const getIntegrationStatus = async (req, res, next) => {
 // ─────────────────────────────────────────────────────────────────────────────
 const getGoogleAuthUrl = async (req, res, next) => {
   try {
-    if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    const config = emailService.getGoogleConfig();
+    if (!config.configured) {
       return errorResponse(
         res,
         503,
-        'Google OAuth credentials are not configured on this server. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to your backend .env file.'
+        'Google OAuth credentials are not configured on the server. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI to your backend .env file.'
       );
     }
 
-    const authUrl = emailService.getAuthUrl();
+    const userId = req.user.id || req.user._id;
+    const authUrl = emailService.getAuthUrl(userId);
     return successResponse(res, 200, 'Google OAuth URL generated', { authUrl });
   } catch (error) {
     next(error);
@@ -64,42 +67,46 @@ const getGoogleAuthUrl = async (req, res, next) => {
 // Receives the OAuth code from Google and exchanges it for tokens
 // ─────────────────────────────────────────────────────────────────────────────
 const googleOAuthCallback = async (req, res, next) => {
+  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
   try {
-    const userId = req.user?.id || req.user?._id;
-    const { code, error: oauthError } = req.query;
+    const { code, state, error: oauthError } = req.query;
 
     if (oauthError) {
       logger.warn(`Google OAuth denied by user: ${oauthError}`);
-      // Redirect to notifications page with error message
-      return res.redirect(
-        `${process.env.CLIENT_URL || 'http://localhost:5173'}/notifications?gmail_error=${encodeURIComponent(oauthError)}`
-      );
+      return res.redirect(`${clientUrl}/notifications?gmail_error=${encodeURIComponent(oauthError)}`);
     }
 
     if (!code) {
-      return errorResponse(res, 400, 'Missing authorization code from Google');
+      return res.redirect(`${clientUrl}/notifications?gmail_error=${encodeURIComponent('Missing authorization code from Google')}`);
+    }
+
+    let userId = req.user?.id || req.user?._id || null;
+    if (!userId && state) {
+      try {
+        const decoded = jwt.verify(state, process.env.JWT_SECRET || 'applyiq_oauth_state_secret');
+        if (decoded?.purpose === 'gmail_oauth' && decoded?.uid) {
+          userId = decoded.uid;
+        }
+      } catch (stateErr) {
+        logger.warn(`Invalid OAuth state token: ${stateErr.message}`);
+      }
     }
 
     if (!userId) {
-      // If user not authenticated via header (e.g. OAuth redirect flow),
-      // try to get userId from state param
-      return errorResponse(
-        res,
-        401,
-        'Authentication required. Use the /auth-url endpoint from an authenticated session.'
+      return res.redirect(
+        `${clientUrl}/notifications?gmail_error=${encodeURIComponent('OAuth session expired or invalid. Please click Connect Gmail again.')}`
       );
     }
 
     const result = await emailService.handleOAuthCallback(userId, code);
 
-    // Redirect to frontend notifications page with success indicator
     return res.redirect(
-      `${process.env.CLIENT_URL || 'http://localhost:5173'}/notifications?gmail_connected=true&email=${encodeURIComponent(result.email)}`
+      `${clientUrl}/notifications?gmail_connected=true&email=${encodeURIComponent(result.email)}`
     );
   } catch (error) {
     logger.error(`Gmail OAuth callback error: ${error.message}`);
     return res.redirect(
-      `${process.env.CLIENT_URL || 'http://localhost:5173'}/notifications?gmail_error=${encodeURIComponent(error.message)}`
+      `${clientUrl}/notifications?gmail_error=${encodeURIComponent(error.message)}`
     );
   }
 };

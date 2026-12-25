@@ -17,7 +17,7 @@ const generateQuestions = async (req, res, next) => {
       company,
       roleTitle: jobTitle,
       difficulty,
-      count: 4
+      count: 10
     });
 
     const prep = await InterviewPreparation.create({
@@ -25,6 +25,7 @@ const generateQuestions = async (req, res, next) => {
       jobId: jobId || null,
       jobTitle: groundedResult.role,
       company: groundedResult.company,
+      difficulty,
       questions: groundedResult.questions
     });
 
@@ -85,9 +86,38 @@ const toggleSaveQuestion = async (req, res, next) => {
   }
 };
 
+const getSavedPrepById = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const prep = await InterviewPreparation.findOne({ _id: req.params.id, userId })
+      .populate('jobId', 'company title');
+    if (!prep) {
+      return errorResponse(res, 404, 'Saved prep bank not found');
+    }
+    return successResponse(res, 200, 'Saved prep bank retrieved', prep);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const deleteSavedPrep = async (req, res, next) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const deleted = await InterviewPreparation.findOneAndDelete({ _id: req.params.id, userId });
+    if (!deleted) {
+      return errorResponse(res, 404, 'Saved prep bank not found');
+    }
+    return successResponse(res, 200, 'Saved prep bank deleted', { id: req.params.id });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   generateQuestions,
   getSavedPreps,
+  getSavedPrepById,
+  deleteSavedPrep,
   getCompaniesAndRoles,
   toggleSaveQuestion
 };

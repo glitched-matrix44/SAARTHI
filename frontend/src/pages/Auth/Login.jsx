@@ -19,7 +19,7 @@ const Login = () => {
     setIsLoading(true);
     try {
       await login(email, password);
-      showToast('Welcome back to ApplyIQ!', 'success');
+      showToast('Welcome back to SAARTHI!', 'success');
       navigate('/dashboard');
     } catch (err) {
       showToast(err.response?.data?.message || 'Login failed. Please check credentials.', 'error');
@@ -33,7 +33,7 @@ const Login = () => {
       <div>
         <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100 mb-1">Sign In</h3>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Access your personalized job search & intelligence dashboard
+          Your career co-pilot from application to offer
         </p>
       </div>
 
@@ -67,7 +67,7 @@ const Login = () => {
 
       <Button type="submit" className="w-full" isLoading={isLoading}>
         <LogIn className="w-4 h-4 mr-2" />
-        Sign In to ApplyIQ
+        Sign In to SAARTHI
       </Button>
 
       <div className="text-center text-xs text-slate-500 dark:text-slate-400 pt-2">

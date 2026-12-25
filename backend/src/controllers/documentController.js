@@ -69,11 +69,25 @@ const downloadDocument = async (req, res, next) => {
     // Local file path resolution
     const localPath = path.join(__dirname, '../../', doc.filePath.replace(/^\//, ''));
     if (fs.existsSync(localPath)) {
-      return res.download(localPath, doc.title);
-    } else {
-      // If hosted remotely or path redirect
+      const ext = path.extname(localPath);
+      const baseTitle = (doc.title || 'document').replace(/[\r\n"]/g, '_').trim();
+      const downloadName = path.extname(baseTitle) ? baseTitle : `${baseTitle}${ext}`;
+      const mimeType = doc.mimeType || 'application/octet-stream';
+      const isInline = req.query.inline === '1' || req.query.inline === 'true';
+
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        `${isInline ? 'inline' : 'attachment'}; filename="${downloadName}"`
+      );
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+      return fs.createReadStream(localPath).pipe(res);
+    }
+
+    if (/^https?:\/\//i.test(doc.filePath)) {
       return res.redirect(doc.filePath);
     }
+    return errorResponse(res, 404, 'Document file is missing from server storage');
   } catch (error) {
     next(error);
   }

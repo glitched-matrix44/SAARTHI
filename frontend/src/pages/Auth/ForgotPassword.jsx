@@ -4,11 +4,12 @@ import api from '../../services/api';
 import { useNotification } from '../../context/NotificationContext';
 import Button from '../../components/common/Button';
 import Input from '../../components/common/Input';
-import { KeyRound, ArrowLeft } from 'lucide-react';
+import { KeyRound, ArrowLeft, Mail } from 'lucide-react';
 
 const ForgotPassword = () => {
   const [email, setEmail] = useState('');
-  const [tokenGenerated, setTokenGenerated] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+  const [message, setMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const { showToast } = useNotification();
 
@@ -17,12 +18,14 @@ const ForgotPassword = () => {
     setIsLoading(true);
     try {
       const res = await api.post('/auth/forgot-password', { email });
-      if (res.data.data?.resetToken) {
-        setTokenGenerated(res.data.data.resetToken);
-      }
-      showToast('Reset instructions generated', 'success');
+      setSubmitted(true);
+      setMessage(
+        res.data?.message ||
+        'If an account exists with that email, password reset instructions have been sent to your Gmail.'
+      );
+      showToast('Check your email for reset instructions', 'success');
     } catch (err) {
-      showToast('Could not process request', 'error');
+      showToast(err.response?.data?.message || 'Could not process request', 'error');
     } finally {
       setIsLoading(false);
     }
@@ -31,13 +34,13 @@ const ForgotPassword = () => {
   return (
     <div className="space-y-5">
       <div>
-        <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100 mb-1">Reset Password</h3>
+        <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-1">Reset Password</h3>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Enter your email to receive password recovery instructions
+          Enter your email and we will send you a password reset link.
         </p>
       </div>
 
-      {!tokenGenerated ? (
+      {!submitted ? (
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
             label="Email address"
@@ -45,23 +48,24 @@ const ForgotPassword = () => {
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="alex@example.com"
+            placeholder="you@example.com"
           />
           <Button type="submit" className="w-full" isLoading={isLoading}>
-            <KeyRound className="w-4 h-4 mr-2" />
-            Send Reset Instructions
+            <KeyRound className="w-4 h-4" />
+            Send Reset Link
           </Button>
         </form>
       ) : (
-        <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 space-y-2">
-          <p className="font-semibold">Reset Token Generated:</p>
-          <code className="block p-2 bg-emerald-100/60 dark:bg-emerald-900/60 rounded font-mono break-all">
-            {tokenGenerated}
-          </code>
-          <p>
-            Use this token on the{' '}
-            <Link to="/reset-password" className="underline font-bold">
-              Password Reset Page
+        <div className="p-4 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs text-slate-700 dark:text-slate-200 space-y-2.5">
+          <div className="flex items-center gap-2 font-semibold text-blue-700 dark:text-blue-300">
+            <Mail className="w-4 h-4" />
+            <span>Check your Gmail inbox</span>
+          </div>
+          <p>{message}</p>
+          <p className="text-slate-500 dark:text-slate-400">
+            Check your spam folder if you do not see it within a minute. Once you have your link or token, continue on the{' '}
+            <Link to="/reset-password" className="text-primary-600 dark:text-primary-400 underline font-medium">
+              Reset Password page
             </Link>.
           </p>
         </div>

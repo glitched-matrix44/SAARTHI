@@ -41,6 +41,21 @@ const resumeAnalysisSchema = new mongoose.Schema(
         suggestion: String
       }
     ],
+    certificationsAudit: [
+      {
+        title: String,
+        hasIssuer: Boolean,
+        issuer: String,
+        hasDate: Boolean,
+        date: String,
+        hasScore: Boolean,
+        score: String,
+        hasLink: Boolean,
+        link: String,
+        missing: [String],
+        suggestion: String
+      }
+    ],
     detectedSkills: [String],
     recommendations: [String]
   },

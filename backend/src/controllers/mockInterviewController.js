@@ -94,13 +94,62 @@ const startFromPrep = async (req, res, next) => {
       return errorResponse(res, 404, 'Preparation session not found');
     }
 
-    // Call startMockInterview with the prep session's company, role, difficulty
-    req.body.company = prep.company;
-    req.body.role = prep.jobTitle;
-    req.body.prepSessionId = prep._id;
-    req.body.totalQuestions = prep.questions?.length || 4;
+    const prepQuestions = Array.isArray(prep.questions) ? prep.questions : [];
+    if (prepQuestions.length === 0) {
+      req.body.company = prep.company;
+      req.body.role = prep.jobTitle;
+      req.body.prepSessionId = prep._id;
+      req.body.difficulty = prep.difficulty || 'Medium';
+      return startMockInterview(req, res, next);
+    }
 
-    return startMockInterview(req, res, next);
+    // Load the EXACT questions from the saved prep bank into the mock interview
+    const transcript = prepQuestions.map((q, idx) => ({
+      questionNumber: idx + 1,
+      question: q.question,
+      category: q.category || 'Technical',
+      topic: q.topic || '',
+      expectedAnswerPoints: q.expectedAnswerPoints || [],
+      userAnswer: '',
+      isAttempted: false,
+      isMeaningful: false,
+      isRelevant: false,
+      scores: {
+        relevance: 0,
+        technicalAccuracy: 0,
+        completeness: 0,
+        clarity: 0,
+        communicationStructure: 0,
+        overall: 0
+      },
+      feedback: '',
+      strengths: [],
+      missingConcepts: [],
+      suggestedModelAnswer: q.modelAnswer || '',
+      sourceName: q.sourceName || ''
+    }));
+
+    const mockInterview = await MockInterview.create({
+      userId,
+      company: prep.company || '',
+      role: prep.jobTitle,
+      prepSessionId: prep._id,
+      interviewType: 'Mixed',
+      difficulty: prep.difficulty || 'Medium',
+      totalQuestions: transcript.length,
+      currentQuestionIndex: 1,
+      status: 'in-progress',
+      transcript
+    });
+
+    await UserActivity.create({
+      userId,
+      action: 'MOCK_INTERVIEW_STARTED',
+      description: `Started mock interview from saved prep bank: ${prep.jobTitle}${prep.company ? ` @ ${prep.company}` : ''}`,
+      metadata: { mockInterviewId: mockInterview._id, prepId: prep._id }
+    });
+
+    return successResponse(res, 201, 'Mock interview started from saved prep bank', mockInterview);
   } catch (error) {
     next(error);
   }

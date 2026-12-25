@@ -4,8 +4,61 @@
 
 @layer base {
   body {
-    @apply transition-colors duration-200;
+    @apply bg-[#F9FAFB] text-slate-900 transition-colors duration-150;
   }
+  .dark body {
+    background-color: #09090B;
+    color: #FAFAFA;
+  }
+}
+
+/* True Neutral Black Dark Mode overrides (replaces bluish-slate tones everywhere) */
+.dark .bg-slate-900,
+.dark .dark\:bg-slate-900,
+.dark .dark\:bg-slate-900\/80,
+.dark .dark\:bg-slate-900\/60,
+.dark .dark\:bg-slate-900\/50,
+.dark .dark\:bg-slate-900\/40 {
+  background-color: #09090B !important;
+}
+
+.dark .dark\:bg-slate-800,
+.dark .dark\:bg-slate-800\/70,
+.dark .dark\:bg-slate-800\/60,
+.dark .dark\:bg-slate-800\/40 {
+  background-color: #121212 !important;
+}
+
+.dark .dark\:bg-slate-700,
+.dark .dark\:hover\:bg-slate-800:hover,
+.dark .dark\:hover\:bg-slate-800\/60:hover,
+.dark .dark\:hover\:bg-slate-800\/40:hover,
+.dark .dark\:hover\:bg-slate-700:hover {
+  background-color: #18181B !important;
+}
+
+.dark .dark\:border-slate-800,
+.dark .dark\:border-slate-800\/80,
+.dark .dark\:border-slate-700,
+.dark .dark\:border-slate-700\/80,
+.dark .dark\:border-slate-700\/60,
+.dark .dark\:border-slate-600 {
+  border-color: #27272A !important;
+}
+
+.dark .dark\:divide-slate-800 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #27272A !important;
+}
+
+.dark .dark\:text-slate-100,
+.dark .dark\:text-slate-200 {
+  color: #FAFAFA !important;
+}
+
+.dark .dark\:text-slate-300,
+.dark .dark\:text-slate-400,
+.dark .dark\:text-slate-500 {
+  color: #A1A1AA !important;
 }
 
 /* Custom scrollbar */
@@ -17,8 +70,8 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  @apply bg-slate-300 dark:bg-slate-700 rounded-full;
+  @apply bg-slate-300 dark:bg-zinc-700 rounded-full;
 }
 ::-webkit-scrollbar-thumb:hover {
-  @apply bg-slate-400 dark:bg-slate-600;
+  @apply bg-slate-400 dark:bg-zinc-600;
 }

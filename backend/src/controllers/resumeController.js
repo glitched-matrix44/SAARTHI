@@ -11,22 +11,41 @@ const uploadResume = async (req, res, next) => {
     const userId = req.user.id || req.user._id;
 
     if (!req.file) {
-      return errorResponse(res, 400, 'Resume PDF file is required');
+      return errorResponse(res, 400, 'Resume file (PDF, DOCX, or TXT) is required');
+    }
+
+    // Parse resume FIRST from the local temp file before saving/uploading to Cloudinary
+    // so text extraction always has direct access to the file bytes.
+    let parsedResult;
+    try {
+      parsedResult = await aiClient.parseResume({
+        filePath: req.file.path,
+        filename: req.file.originalname,
+        mimeType: req.file.mimetype
+      });
+    } catch (parseErr) {
+      storageService.deleteFile(req.file.path);
+      return errorResponse(
+        res,
+        422,
+        parseErr.message || 'Failed to extract readable text from the uploaded resume.'
+      );
+    }
+
+    const parsedData = parsedResult?.data;
+    const rawText = parsedData?.rawText || '';
+
+    if (!rawText || rawText.trim().length < 20) {
+      storageService.deleteFile(req.file.path);
+      return errorResponse(
+        res,
+        422,
+        'Could not extract enough readable text from the uploaded resume. Please upload a text-based PDF, DOCX, or TXT file.'
+      );
     }
 
     // Save file via storage adapter
     const saved = await storageService.saveFile(req.file, 'resumes');
-
-    // Parse resume via AI microservice (or internal fallback parser)
-    let parsedResult;
-    try {
-      parsedResult = await aiClient.parseResume({
-        filePath: saved.filePath || req.file.path,
-        filename: req.file.originalname
-      });
-    } catch (parseErr) {
-      parsedResult = { data: null };
-    }
 
     // Check if this is user's first resume, make primary if so
     const existingCount = await Resume.countDocuments({ userId });
@@ -37,29 +56,41 @@ const uploadResume = async (req, res, next) => {
       filePath: saved.url,
       fileSize: req.file.size,
       mimeType: req.file.mimetype,
-      rawText: parsedResult?.data?.rawText || '',
-      parsedData: parsedResult?.data || {
-        contact: {},
-        education: [],
-        skills: { technical: [], soft: [] },
-        experience: [],
-        projects: []
+      rawText,
+      parsedData: {
+        contact: parsedData.contact || {},
+        education: Array.isArray(parsedData.education) ? parsedData.education : [],
+        skills: {
+          technical: Array.isArray(parsedData.skills?.technical) ? parsedData.skills.technical : [],
+          soft: Array.isArray(parsedData.skills?.soft) ? parsedData.skills.soft : []
+        },
+        experience: Array.isArray(parsedData.experience) ? parsedData.experience : [],
+        projects: Array.isArray(parsedData.projects) ? parsedData.projects : []
       },
       isPrimary: existingCount === 0
     });
 
-    // Run initial analysis
-    const analysisResult = await aiClient.analyzeResume(resume.parsedData, resume.rawText);
+    // Run real dynamic analysis on the extracted content
+    const analysisResult = await aiClient.analyzeResume(parsedData, rawText);
+    const analysisData = analysisResult?.data || {};
+
     const analysis = await ResumeAnalysis.create({
       userId,
       resumeId: resume._id,
-      overallScore: analysisResult?.data?.overallScore || 75,
-      atsScore: analysisResult?.data?.atsScore || 70,
-      sectionScores: analysisResult?.data?.sectionScores || {},
-      missingSections: analysisResult?.data?.missingSections || [],
-      weakBulletPoints: analysisResult?.data?.weakBulletPoints || [],
-      detectedSkills: analysisResult?.data?.detectedSkills || [],
-      recommendations: analysisResult?.data?.recommendations || []
+      overallScore: typeof analysisData.overallScore === 'number' ? analysisData.overallScore : 0,
+      atsScore: typeof analysisData.atsScore === 'number' ? analysisData.atsScore : 0,
+      sectionScores: analysisData.sectionScores || {
+        contact: 0,
+        education: 0,
+        skills: 0,
+        experience: 0,
+        formatting: 0
+      },
+      missingSections: Array.isArray(analysisData.missingSections) ? analysisData.missingSections : [],
+      weakBulletPoints: Array.isArray(analysisData.weakBulletPoints) ? analysisData.weakBulletPoints : [],
+      certificationsAudit: Array.isArray(analysisData.certificationsAudit) ? analysisData.certificationsAudit : [],
+      detectedSkills: Array.isArray(analysisData.detectedSkills) ? analysisData.detectedSkills : [],
+      recommendations: Array.isArray(analysisData.recommendations) ? analysisData.recommendations : []
     });
 
     await UserActivity.create({

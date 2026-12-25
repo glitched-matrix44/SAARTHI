@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import api from '../services/api';
 import { useAuth } from './AuthContext';
 
@@ -10,15 +10,15 @@ export const NotificationProvider = ({ children }) => {
   const [unreadCount, setUnreadCount] = useState(0);
   const [toasts, setToasts] = useState([]);
 
-  const showToast = (message, type = 'info') => {
-    const id = Date.now();
+  const showToast = useCallback((message, type = 'info') => {
+    const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4000);
-  };
+  }, []);
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     if (!user) return;
     try {
       const res = await api.get('/notifications');
@@ -27,13 +27,13 @@ export const NotificationProvider = ({ children }) => {
     } catch (err) {
       // offline/silent fallback
     }
-  };
+  }, [user]);
 
   useEffect(() => {
     fetchNotifications();
     const interval = setInterval(fetchNotifications, 30000); // 30s poll
     return () => clearInterval(interval);
-  }, [user]);
+  }, [fetchNotifications]);
 
   const markAsRead = async (id) => {
     try {

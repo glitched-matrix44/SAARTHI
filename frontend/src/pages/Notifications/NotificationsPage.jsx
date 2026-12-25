@@ -90,7 +90,7 @@ const NotificationsPage = () => {
   };
 
   const handleDisconnectGmail = async () => {
-    if (!window.confirm('Disconnect your Gmail account from ApplyIQ?')) return;
+    if (!window.confirm('Disconnect your Gmail account from SAARTHI?')) return;
     try {
       await api.post('/integrations/google/disconnect');
       showToast('Gmail account disconnected', 'info');
@@ -163,15 +163,25 @@ const NotificationsPage = () => {
     (e) => e.userActionTaken === 'pending'
   );
 
+  // Deduplicate notifications client-side as well (covers any older duplicate records already in DB)
+  const uniqueNotifications = [];
+  const seenNotifKeys = new Set();
+  for (const n of notifications) {
+    const key = n.eventKey || `${n.type}|${n.title}|${n.message}`;
+    if (seenNotifKeys.has(key)) continue;
+    seenNotifKeys.add(key);
+    uniqueNotifications.push(n);
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Notifications &amp; Integrations
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Notifications
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Real Gmail intelligence, human-in-the-loop application status approval, and follow-up deadlines.
+            Gmail updates and application reminders.
           </p>
         </div>
 
@@ -275,12 +285,12 @@ const NotificationsPage = () => {
       {/* Human-in-the-Loop Email Status Approval Banner (Module 10) */}
       {pendingEmailProposals.length > 0 && (
         <Card className="border-l-4 border-l-blue-500 bg-blue-50/40 dark:bg-blue-950/20">
-          <div className="flex items-center gap-2 mb-2 text-blue-700 dark:text-blue-300 font-bold text-sm">
+          <div className="flex items-center gap-2 mb-2 text-blue-700 dark:text-blue-300 font-semibold text-sm">
             <Mail className="w-4 h-4" />
-            Detected Recruitment Emails (Human-in-the-Loop Approval Required)
+            Application Updates from Gmail
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 mb-3">
-            ApplyIQ identified authentic hiring communications. Review the suggested status change before updating your tracker:
+            SAARTHI identified authentic hiring communications. Review the suggested status change before updating your tracker:
           </p>
 
           <div className="space-y-2.5">
@@ -356,26 +366,58 @@ const NotificationsPage = () => {
           </div>
 
           <div className="space-y-2.5 max-h-[500px] overflow-y-auto">
-            {notifications.length === 0 ? (
+            {uniqueNotifications.length === 0 ? (
               <p className="text-xs text-slate-400 py-10 text-center">No notifications</p>
             ) : (
-              notifications.map((n) => (
-                <div
-                  key={n._id}
-                  onClick={() => markAsRead(n._id)}
-                  className={`p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
-                    n.read
-                      ? 'border-slate-100 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                      : 'border-primary-200 dark:border-primary-800 bg-primary-50/50 dark:bg-primary-950/30 text-slate-900 dark:text-slate-100 font-medium'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-bold">{n.title}</span>
-                    <span className="text-[10px] text-slate-400">{formatDate(n.createdAt)}</span>
+              uniqueNotifications.map((n) => {
+                const isApprovalPending =
+                  n.type === 'email_detected' &&
+                  n.metadata?.emailId &&
+                  n.metadata?.actionStatus !== 'accepted' &&
+                  n.metadata?.actionStatus !== 'dismissed';
+
+                return (
+                  <div
+                    key={n._id}
+                    onClick={() => markAsRead(n._id)}
+                    className={`p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
+                      n.read
+                        ? 'border-slate-100 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        : 'border-primary-200 dark:border-primary-800 bg-primary-50/50 dark:bg-primary-950/30 text-slate-900 dark:text-slate-100 font-medium'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-bold">{n.title}</span>
+                      <span className="text-[10px] text-slate-400">{formatDate(n.createdAt)}</span>
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400">{n.message}</p>
+
+                    {isApprovalPending && (
+                      <div
+                        className="flex items-center gap-2 mt-2.5 pt-2 border-t border-slate-200/60 dark:border-slate-700/60"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => handleEmailDecision(n.metadata.emailId, 'accept')}
+                        >
+                          <Check className="w-3 h-3 mr-1" />
+                          Approve Status Update
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleEmailDecision(n.metadata.emailId, 'dismiss')}
+                        >
+                          <X className="w-3 h-3 mr-1" />
+                          Dismiss
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                  <p className="text-slate-500 dark:text-slate-400">{n.message}</p>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </Card>

@@ -236,11 +236,11 @@ const JobsPage = () => {
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Job Application Tracker
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Job Tracker
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Track, organize, and manage your applications across all stages.
+            Manage your job applications.
           </p>
         </div>
 
@@ -315,22 +315,60 @@ const JobsPage = () => {
           action={<Button onClick={handleOpenAddModal}>Add Your First Job</Button>}
         />
       ) : viewMode === 'kanban' ? (
-        /* KANBAN BOARD VIEW */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3.5 overflow-x-auto pb-4">
+        /* KANBAN BOARD VIEW — horizontally scrollable with distinct column color themes */
+        <div className="flex gap-4 overflow-x-auto pb-4 items-start">
           {APPLICATION_STATUSES.map((statusObj) => {
             const columnJobs = jobs.filter((j) => j.status === statusObj.id);
+            const colThemes = {
+              Saved: {
+                wrap: 'bg-slate-50 border-slate-200 dark:bg-zinc-900/70 dark:border-zinc-800',
+                header: 'text-slate-700 dark:text-zinc-200',
+                badge: 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+              },
+              Applied: {
+                wrap: 'bg-sky-50/70 border-sky-200 dark:bg-sky-950/20 dark:border-sky-900/50',
+                header: 'text-sky-800 dark:text-sky-300',
+                badge: 'bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200'
+              },
+              Assessment: {
+                wrap: 'bg-amber-50/70 border-amber-200 dark:bg-amber-950/20 dark:border-amber-900/50',
+                header: 'text-amber-800 dark:text-amber-300',
+                badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
+              },
+              Interviewing: {
+                wrap: 'bg-violet-50/70 border-violet-200 dark:bg-violet-950/20 dark:border-violet-900/50',
+                header: 'text-violet-800 dark:text-violet-300',
+                badge: 'bg-violet-100 text-violet-800 dark:bg-violet-900/50 dark:text-violet-200'
+              },
+              Offered: {
+                wrap: 'bg-emerald-50/70 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-900/50',
+                header: 'text-emerald-800 dark:text-emerald-300',
+                badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+              },
+              Rejected: {
+                wrap: 'bg-rose-50/70 border-rose-200 dark:bg-rose-950/20 dark:border-rose-900/50',
+                header: 'text-rose-800 dark:text-rose-300',
+                badge: 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'
+              },
+              Withdrawn: {
+                wrap: 'bg-stone-50 border-stone-200 dark:bg-stone-900/40 dark:border-stone-800',
+                header: 'text-stone-700 dark:text-stone-300',
+                badge: 'bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-300'
+              }
+            };
+            const theme = colThemes[statusObj.id] || colThemes.Saved;
             return (
               <div
                 key={statusObj.id}
-                className="flex flex-col rounded-2xl bg-slate-100/70 dark:bg-slate-900/40 border border-slate-200/80 dark:border-slate-800/80 p-3 min-w-[240px]"
+                className={`flex flex-col rounded-md border p-3 min-w-[275px] w-[275px] shrink-0 ${theme.wrap}`}
               >
                 {/* Column header */}
-                <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-200/60 dark:border-slate-800">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-black/5 dark:border-white/10">
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs font-semibold ${theme.header}`}>
                       {statusObj.label}
                     </span>
-                    <span className="text-[11px] font-bold px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                    <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${theme.badge}`}>
                       {columnJobs.length}
                     </span>
                   </div>
@@ -414,18 +452,20 @@ const JobsPage = () => {
                         )}
                       </div>
 
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between mt-1">
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-1.5 mt-1">
                         <select
                           value={job.status}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => handleStatusChange(job._id, e.target.value)}
-                          className="text-[10px] bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-0.5 border-none focus:ring-0 text-slate-600 dark:text-slate-300"
+                          className="w-full text-[10px] bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-1 border border-transparent dark:border-slate-700 focus:ring-0 text-slate-700 dark:text-slate-300"
                         >
                           {APPLICATION_STATUSES.map((s) => (
                             <option key={s.id} value={s.id}>{s.label}</option>
                           ))}
                         </select>
-                        <span className="text-[10px] text-slate-400">{formatDate(job.appliedDate)}</span>
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                          {formatDate(job.appliedDate)}
+                        </span>
                       </div>
                     </Card>
                   ))}
@@ -610,10 +650,10 @@ const JobsPage = () => {
               helperText={!urlError && !urlVerification ? "Must start with http:// or https:// and link to an active job posting" : ""}
             />
 
-            {/* URL Verification Result Badge & Warning */}
-            {urlVerification && (
+            {/* URL Verification Result Badge & Warning — only shown when Verify Link ran and returned a meaningful status */}
+            {urlVerification && urlVerification.status && urlVerification.status !== 'not_verified' && (
               <div
-                className={`mt-2 p-2.5 rounded-xl text-xs flex items-start gap-2.5 border transition-all ${
+                className={`mt-2 p-2.5 rounded-md text-xs flex items-start gap-2 border ${
                   urlVerification.status === 'verified_job'
                     ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                     : urlVerification.status === 'expired_or_removed'

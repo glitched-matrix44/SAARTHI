@@ -14,8 +14,7 @@ import {
   FileText,
   Download,
   Trash2,
-  FileCheck,
-  Award,
+  Eye,
   Plus
 } from 'lucide-react';
 import { formatDate } from '../../utils/formatDate';
@@ -40,6 +39,8 @@ const DocumentsPage = () => {
   const [uploadCategory, setUploadCategory] = useState('Offer Letter');
   const [selectedFile, setSelectedFile] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [downloadingId, setDownloadingId] = useState(null);
+  const [previewDoc, setPreviewDoc] = useState(null);
   const { showToast } = useNotification();
 
   const fetchDocuments = async () => {
@@ -99,20 +100,70 @@ const DocumentsPage = () => {
     }
   };
 
-  const handleDownload = (doc) => {
-    const downloadUrl = `${import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api'}/documents/${doc._id}/download`;
-    window.open(downloadUrl, '_blank');
+  const handleDownload = async (doc) => {
+    setDownloadingId(doc._id);
+    try {
+      const res = await api.get(`/documents/${doc._id}/download`, {
+        responseType: 'blob'
+      });
+      const contentType = res.headers?.['content-type'] || doc.mimeType || 'application/octet-stream';
+      const disposition = res.headers?.['content-disposition'] || '';
+      const nameMatch = disposition.match(/filename="?([^";\n]+)"?/i);
+      const fallbackExt = doc.filePath?.match(/\.[a-zA-Z0-9]+$/)?.[0] || '';
+      const rawName = nameMatch ? nameMatch[1] : (doc.title || 'document');
+      const finalName = rawName.includes('.') ? rawName : `${rawName}${fallbackExt}`;
+
+      const blob = new Blob([res.data], { type: contentType });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = finalName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      showToast(`Downloaded ${finalName}`, 'success');
+    } catch (err) {
+      showToast(err?.response?.data?.message || 'Failed to download document', 'error');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handlePreview = async (doc) => {
+    try {
+      const res = await api.get(`/documents/${doc._id}/download?inline=1`, {
+        responseType: 'blob'
+      });
+      const contentType = res.headers?.['content-type'] || doc.mimeType || 'application/pdf';
+      const blob = new Blob([res.data], { type: contentType });
+      const url = URL.createObjectURL(blob);
+      setPreviewDoc({ title: doc.title, url, mimeType: contentType });
+    } catch (err) {
+      showToast('Failed to preview document', 'error');
+    }
+  };
+
+  const closePreview = () => {
+    if (previewDoc?.url) URL.revokeObjectURL(previewDoc.url);
+    setPreviewDoc(null);
+  };
+
+  const canPreview = (doc) => {
+    const mime = (doc.mimeType || '').toLowerCase();
+    const path = (doc.filePath || '').toLowerCase();
+    return mime.includes('pdf') || mime.startsWith('image/') || /\.(pdf|png|jpe?g|webp)$/i.test(path);
   };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Document & Career Resource Vault
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Documents
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Secure storage for offer letters, customized cover letters, transcripts, and credentials.
+            Saved resumes, cover letters, and offer letters.
           </p>
         </div>
 
@@ -171,11 +222,28 @@ const DocumentsPage = () => {
                 </p>
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
-                <Button size="sm" variant="outline" onClick={() => handleDownload(doc)}>
-                  <Download className="w-3.5 h-3.5 mr-1" />
-                  Download
-                </Button>
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    isLoading={downloadingId === doc._id}
+                    onClick={() => handleDownload(doc)}
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1" />
+                    Download
+                  </Button>
+                  {canPreview(doc) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handlePreview(doc)}
+                    >
+                      <Eye className="w-3.5 h-3.5 mr-1" />
+                      View
+                    </Button>
+                  )}
+                </div>
                 <button
                   onClick={() => handleDelete(doc._id)}
                   className="text-slate-400 hover:text-rose-500 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -240,6 +308,30 @@ const DocumentsPage = () => {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Authenticated Preview Modal */}
+      <Modal
+        isOpen={Boolean(previewDoc)}
+        onClose={closePreview}
+        title={previewDoc?.title || 'Document Preview'}
+        size="xl"
+      >
+        {previewDoc && (
+          previewDoc.mimeType.startsWith('image/') ? (
+            <img
+              src={previewDoc.url}
+              alt={previewDoc.title}
+              className="max-h-[70vh] mx-auto rounded-xl object-contain"
+            />
+          ) : (
+            <iframe
+              src={previewDoc.url}
+              title={previewDoc.title}
+              className="w-full h-[70vh] rounded-xl border border-slate-200 dark:border-slate-700"
+            />
+          )
+        )}
       </Modal>
     </div>
   );

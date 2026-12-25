@@ -21,8 +21,12 @@ import {
   PlayCircle,
   Info,
   Link,
-  AlertTriangle
+  AlertTriangle,
+  Trash2,
+  FolderOpen,
+  Clock
 } from 'lucide-react';
+import { formatDate } from '../../utils/formatDate';
 
 const categoryColors = {
   Technical: 'primary',
@@ -39,6 +43,7 @@ const InterviewPrepPage = () => {
   const [questions, setQuestions] = useState([]);
   const [competencies, setCompetencies] = useState(null);
   const [currentPrepId, setCurrentPrepId] = useState(null);
+  const [savedPreps, setSavedPreps] = useState([]);
   const [expandedIndex, setExpandedIndex] = useState(null);
   const [activeTab, setActiveTab] = useState('All');
   const [isLoading, setIsLoading] = useState(false);
@@ -64,12 +69,14 @@ const InterviewPrepPage = () => {
     const loadSaved = async () => {
       try {
         const res = await api.get('/ai/interviews/saved');
-        const list = res.data?.data || [];
+        const list = Array.isArray(res.data?.data) ? res.data.data : [];
+        setSavedPreps(list);
         if (list.length > 0) {
           const latest = list[0];
           setQuestions(latest.questions || []);
           setJobTitle(latest.jobTitle || '');
           setCompany(latest.company || '');
+          setDifficulty(latest.difficulty || 'Medium');
           setCurrentPrepId(latest._id);
         }
       } catch (err) {
@@ -113,9 +120,13 @@ const InterviewPrepPage = () => {
       const prepData = prep || res.data?.data;
       setQuestions(prepData?.questions || []);
       setCurrentPrepId(prepData?._id || null);
+      setActiveTab('All');
       if (comps) setCompetencies(comps);
+      if (prepData?._id) {
+        setSavedPreps((prev) => [prepData, ...prev.filter((p) => p._id !== prepData._id)]);
+      }
 
-      showToast(`Curated interview prep loaded for ${company || jobTitle}!`, 'success');
+      showToast(`Saved prep bank for ${prepData?.jobTitle || jobTitle}!`, 'success');
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to generate interview prep questions', 'error');
     } finally {
@@ -123,24 +134,58 @@ const InterviewPrepPage = () => {
     }
   };
 
-  const handlePracticeWhatYouPrepared = async () => {
-    if (!currentPrepId) {
+  const handleSelectSavedPrep = (prep) => {
+    if (!prep?._id) return;
+    setCurrentPrepId(prep._id);
+    setJobTitle(prep.jobTitle || '');
+    setCompany(prep.company || '');
+    setDifficulty(prep.difficulty || 'Medium');
+    setQuestions(Array.isArray(prep.questions) ? prep.questions : []);
+    setActiveTab('All');
+    setExpandedIndex(null);
+  };
+
+  const handleDeleteSavedPrep = async (e, prepId) => {
+    e.stopPropagation();
+    try {
+      await api.delete(`/ai/interviews/saved/${prepId}`);
+      const remaining = savedPreps.filter((p) => p._id !== prepId);
+      setSavedPreps(remaining);
+      if (currentPrepId === prepId) {
+        if (remaining.length > 0) {
+          handleSelectSavedPrep(remaining[0]);
+        } else {
+          setCurrentPrepId(null);
+          setQuestions([]);
+        }
+      }
+      showToast('Saved prep bank deleted', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to delete saved prep bank', 'error');
+    }
+  };
+
+  const handlePracticeWhatYouPrepared = (prepOverride = null) => {
+    const target = prepOverride || savedPreps.find((p) => p._id === currentPrepId) || {
+      _id: currentPrepId,
+      company,
+      jobTitle,
+      difficulty,
+      questions
+    };
+    if (!target?._id) {
       showToast('Generate an interview prep session first', 'warning');
       return;
     }
-    try {
-      showToast('Launching mock interview from your prep session...', 'info');
-      navigate('/mock-interview', {
-        state: {
-          prepSessionId: currentPrepId,
-          company,
-          role: jobTitle,
-          difficulty
-        }
-      });
-    } catch (err) {
-      showToast('Failed to launch mock interview', 'error');
-    }
+    showToast('Launching mock interview with your prep bank...', 'info');
+    navigate('/interviews/mock', {
+      state: {
+        prepSessionId: target._id,
+        company: target.company || company,
+        role: target.jobTitle || jobTitle,
+        difficulty: target.difficulty || difficulty
+      }
+    });
   };
 
   const filteredQuestions = activeTab === 'All'
@@ -154,15 +199,15 @@ const InterviewPrepPage = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            AI Interview Preparation & Question Bank
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Interview Prep
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Role-grounded technical, behavioral, HR, and DSA questions from verified curated resources.
+            Generate and save practice questions for your target role.
           </p>
         </div>
         {questions.length > 0 && currentPrepId && (
-          <Button onClick={handlePracticeWhatYouPrepared} variant="primary" size="sm">
+          <Button onClick={() => handlePracticeWhatYouPrepared()} variant="primary" size="sm">
             <PlayCircle className="w-4 h-4 mr-1.5" />
             Practice What You Prepared
           </Button>
@@ -303,6 +348,87 @@ const InterviewPrepPage = () => {
           )}
         </form>
       </Card>
+
+      {/* Saved Prep Banks */}
+      {savedPreps.length > 0 && (
+        <Card>
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-4 h-4 text-primary-500" />
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                Saved Prep Banks ({savedPreps.length})
+              </h3>
+            </div>
+            <span className="text-[10px] text-slate-400">Auto-saved · Click any bank to study or practice</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {savedPreps.map((prep, prepIdx) => {
+              const isSelected = currentPrepId === prep._id;
+              const baseTitle = `${prep.jobTitle}${prep.company && prep.company !== 'General' ? ` @ ${prep.company}` : ''}`;
+              const dupCount = savedPreps.filter(
+                (p) => `${p.jobTitle}${p.company && p.company !== 'General' ? ` @ ${p.company}` : ''}` === baseTitle
+              ).length;
+              const uniqueCats = [...new Set((prep.questions || []).map((q) => q.category).filter(Boolean))];
+              const focusLabel = uniqueCats.length === 1 ? uniqueCats[0] : (uniqueCats.length > 1 ? 'Mixed' : 'General');
+              const batchNumber = savedPreps.length - prepIdx;
+              const displayTitle = dupCount > 1 ? `${baseTitle} · #${batchNumber} · ${focusLabel}` : baseTitle;
+              return (
+                <div
+                  key={prep._id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleSelectSavedPrep(prep)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelectSavedPrep(prep);
+                    }
+                  }}
+                  className={`p-3 rounded-md border transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                    isSelected
+                      ? 'border-primary-600 bg-primary-50/60 dark:bg-primary-950/40'
+                      : 'border-[#E5E7EB] dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-800'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate" title={displayTitle}>
+                        {displayTitle}
+                      </span>
+                      <Badge variant="default">{prep.difficulty || 'Medium'}</Badge>
+                    </div>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      {prep.questions?.length || 0} Questions · {prep.createdAt ? formatDate(prep.createdAt) : 'Saved'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePracticeWhatYouPrepared(prep);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-primary-600 hover:bg-primary-700 text-white text-[11px] font-semibold transition-colors"
+                    >
+                      <PlayCircle className="w-3 h-3" />
+                      Practice
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteSavedPrep(e, prep._id)}
+                      title="Delete saved prep bank"
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-500 hover:border-rose-300 dark:hover:border-rose-800 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {/* Category Filter Pills */}
       {questions.length > 0 && (
@@ -505,7 +631,7 @@ const InterviewPrepPage = () => {
                     Questions will differ but test the same syllabus.
                   </p>
                 </div>
-                <Button onClick={handlePracticeWhatYouPrepared} className="shrink-0">
+                <Button onClick={() => handlePracticeWhatYouPrepared()} className="shrink-0">
                   <PlayCircle className="w-4 h-4 mr-2" />
                   Practice What You Prepared
                 </Button>

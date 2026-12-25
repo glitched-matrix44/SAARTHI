@@ -53,6 +53,25 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true
     },
+    jobPreferences: {
+      preferredLocations: { type: [String], default: [] },
+      minSalary: { type: Number, default: 0 },
+      jobType: { type: String, enum: ['Full-Time', 'Internship', 'Contract'], default: 'Full-Time' },
+      workMode: { type: String, enum: ['Remote', 'Hybrid', 'On-Site', 'Any'], default: 'Any' },
+      experienceLevel: { type: String, enum: ['Fresher / Entry-Level', '1-3 Years', 'Mid-Senior'], default: 'Fresher / Entry-Level' }
+    },
+    aiPreferences: {
+      auditStrictness: { type: String, enum: ['Lenient', 'Balanced', 'Strict ATS'], default: 'Strict ATS' },
+      tailoredTone: { type: String, enum: ['Quantified Impact / Metrics-First', 'Technical Depth', 'Concise Fresher'], default: 'Quantified Impact / Metrics-First' },
+      matchingWeight: { type: String, enum: ['Skills-First', 'Balanced', 'Experience-First'], default: 'Balanced' },
+      mockCoachMode: { type: String, enum: ['Supportive Hints', 'Standard Rubric', 'Strict Bar-Raiser'], default: 'Standard Rubric' }
+    },
+    notificationPreferences: {
+      gmailAutoScanAlerts: { type: Boolean, default: true },
+      requireApprovalBeforeUpdate: { type: Boolean, default: true },
+      deadlineReminders: { type: Boolean, default: true },
+      weeklyReadinessDigest: { type: Boolean, default: true }
+    },
     refreshToken: {
       type: String,
       default: null,

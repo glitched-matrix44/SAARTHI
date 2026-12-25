@@ -9,16 +9,20 @@ router = APIRouter(prefix="/api/resume", tags=["Resume AI"], dependencies=[Depen
 @router.post("/parse")
 async def parse_resume_endpoint(file: UploadFile = File(...)):
     """
-    Extract text using PyMuPDF and parse into structured sections.
+    Extract text from PDF, DOCX, or TXT and parse into structured sections.
     """
     try:
         file_bytes = await file.read()
-        raw_text = extract_text_from_pdf(file_bytes)
+        raw_text = extract_text_from_pdf(file_bytes, file.filename or "")
+        if len(raw_text.strip()) < 20:
+            raise HTTPException(status_code=422, detail="Could not extract readable text from this file.")
         parsed_data = parse_resume_sections(raw_text)
         return {
             "success": True,
             "data": parsed_data
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to parse resume: {str(e)}")
 

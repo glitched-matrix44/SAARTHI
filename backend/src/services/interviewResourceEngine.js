@@ -7,6 +7,7 @@ const {
   curatedRoles,
   curatedResources
 } = require('../config/curatedInterviewData');
+const { detectRoleBank } = require('../config/roleQuestionBanks');
 const logger = require('../utils/logger');
 
 class InterviewResourceEngine {
@@ -174,34 +175,30 @@ class InterviewResourceEngine {
    * RAG Question Retrieval Pipeline
    * Generates grounded questions based on Company + Role + Difficulty + Category
    */
-  async generateGroundedQuestions({ company = '', roleTitle = '', difficulty = 'Medium', count = 4 }) {
+  async generateGroundedQuestions({ company = '', roleTitle = '', difficulty = 'Medium', count = 10 }) {
     const cClean = (company || '').trim();
     const rClean = (roleTitle || '').trim();
-    const targetCategories = ['Technical', 'Behavioral', 'DSA', 'HR'];
-
+    const roleBank = detectRoleBank(rClean);
     const roleProfile = await this.findRoleProfile(cClean, rClean);
-    const companyName = roleProfile?.companyName || cClean || 'Technology Enterprise';
-    const roleName = roleProfile?.title || rClean || 'Software Engineer';
-    const competencies = roleProfile?.competencies || {
-      technical: ['System Architecture', 'Clean Code', 'API Design', 'Database Optimization'],
-      behavioral: ['Collaboration', 'Conflict Resolution', 'Ownership', 'Customer Focus'],
-      dsa: ['Algorithm Optimization', 'Data Structures', 'Time/Space Complexity'],
-      hr: ['Cultural Fit', 'Career Motivation', 'Continuous Growth']
-    };
+
+    // Never leak a curated company name (e.g. "Google") when the user left Company blank
+    const companyName = cClean;
+    const roleName = rClean || roleProfile?.title || roleBank.label;
+    const competencies = roleProfile?.competencies || roleBank.competencies;
 
     let resources = [];
-    if (mongoose.connection.readyState === 1) {
+    if (mongoose.connection.readyState === 1 && companyName) {
       try {
         resources = await InterviewResource.find({
-          companyName: new RegExp(`^${companyName}$`, 'i'),
-          roleTitle: new RegExp(`^${roleName}$`, 'i')
+          companyName: new RegExp(`^${companyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+          roleTitle: new RegExp(`^${roleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
         }).lean();
       } catch (err) {
         resources = [];
       }
     }
 
-    if (!resources || resources.length === 0) {
+    if ((!resources || resources.length === 0) && companyName) {
       resources = this.memoryResources.filter(
         (res) =>
           res.companyName.toLowerCase() === companyName.toLowerCase() &&
@@ -209,26 +206,21 @@ class InterviewResourceEngine {
       );
     }
 
-    // If still no exact resource match, look for company resources or role resources
-    if (resources.length === 0) {
-      resources = this.memoryResources.filter(
-        (res) =>
-          res.companyName.toLowerCase() === companyName.toLowerCase() ||
-          res.roleTitle.toLowerCase().includes(roleName.toLowerCase()) ||
-          roleName.toLowerCase().includes(res.roleTitle.toLowerCase())
-      );
-    }
-
     const outputQuestions = [];
-    const usedCategories = new Set();
+    const seenQuestions = new Set();
 
-    // 1. Gather curated questions by category
-    for (const cat of targetCategories) {
-      const match = resources.find((r) => r.category === cat);
-      if (match && match.questions && match.questions.length > 0) {
-        const qItem = match.questions[0];
-        outputQuestions.push({
-          category: cat,
+    const addQuestion = (q) => {
+      const key = (q.question || '').toLowerCase().trim();
+      if (!key || seenQuestions.has(key)) return;
+      seenQuestions.add(key);
+      outputQuestions.push(q);
+    };
+
+    // 1. Add exact company-role curated questions when available
+    for (const match of resources) {
+      for (const qItem of (match.questions || [])) {
+        addQuestion({
+          category: match.category,
           difficulty: match.difficulty || difficulty,
           topic: match.topic,
           question: qItem.question,
@@ -239,84 +231,53 @@ class InterviewResourceEngine {
           evaluationRubric: qItem.evaluationRubric || null,
           sourceName: match.sourceName,
           sourceUrl: match.sourceUrl,
-          resourceType: match.resourceType,
+          resourceType: match.resourceType || 'Curated Guide',
           groundedInCuratedResource: true
         });
-        usedCategories.add(cat);
       }
     }
 
-    // 2. Fill remaining categories with competency-grounded generation if curated resource not yet in library
-    for (const cat of targetCategories) {
-      if (usedCategories.has(cat)) continue;
-
-      const compList = competencies[cat.toLowerCase()] || [];
-      const primaryCompetency = compList[0] || 'Domain Knowledge';
-
-      let genQuestion = '';
-      let genModelAnswer = '';
-      let genStar = null;
-
-      if (cat === 'Technical') {
-        genQuestion = `In your work as a ${roleName} at ${companyName}, how do you apply ${primaryCompetency} to ensure high reliability, performance, and maintainability?`;
-        genModelAnswer = `As a ${roleName}, I apply ${primaryCompetency} by enforcing modular boundaries, strict validation, comprehensive logging, and automated test coverage.`;
-      } else if (cat === 'Behavioral') {
-        genQuestion = `Tell me about a situation where you had to demonstrate ${primaryCompetency} while working against an aggressive deadline at ${companyName}.`;
-        genStar = {
-          situation: `A high-priority release required immediate delivery under tight time constraints.`,
-          task: `Ensure high-quality implementation of ${primaryCompetency} without introducing regression bugs.`,
-          action: `Organized daily syncs, prioritized MVP deliverables, and conducted rapid peer testing.`,
-          result: `Delivered the release on schedule with zero critical defects.`
-        };
-        genModelAnswer = `I prioritize structured communication and data-driven milestones to deliver on ${primaryCompetency}.`;
-      } else if (cat === 'DSA') {
-        genQuestion = `Given a large dataset in a ${roleName} workflow, what data structures and algorithmic techniques would you select to optimize for ${primaryCompetency}? What are the time and space trade-offs?`;
-        genModelAnswer = `Depending on query frequency versus write load, I evaluate hash indexes for O(1) lookups or balanced trees/heaps for ordered retrieval, bounding auxiliary space to O(N).`;
-      } else {
-        genQuestion = `What specifically attracts you to ${companyName} for the ${roleName} position, and how does your career vision align with our engineering culture?`;
-        genModelAnswer = `I admire ${companyName}'s technological innovation and commitment to engineering excellence. My focus on ${primaryCompetency} directly aligns with your roadmap.`;
-      }
-
-      outputQuestions.push({
-        category: cat,
-        difficulty,
-        topic: `${primaryCompetency} Assessment`,
-        question: genQuestion,
-        expectedAnswerPoints: [
-          `Clear conceptual understanding of ${primaryCompetency}`,
-          'Concrete examples and structured reasoning',
-          'Awareness of operational tradeoffs and impact'
-        ],
-        followUpQuestions: [
-          `Can you provide a specific metric or production challenge you encountered with ${primaryCompetency}?`
-        ],
-        modelAnswer: genModelAnswer,
-        starFramework: genStar,
+    // 2. Fill using authentic, domain-specific role question bank (ZERO Mad-Libs templates)
+    for (const bankQ of roleBank.questions) {
+      addQuestion({
+        category: bankQ.category,
+        difficulty: bankQ.difficulty || difficulty,
+        topic: bankQ.topic,
+        question: bankQ.question,
+        expectedAnswerPoints: bankQ.expectedAnswerPoints || [],
+        followUpQuestions: bankQ.followUpQuestions || [],
+        modelAnswer: bankQ.modelAnswer,
+        starFramework: bankQ.starFramework || null,
         evaluationRubric: {
-          keyCriteria: [`Understanding of ${primaryCompetency}`, 'Clarity of communication'],
-          deductions: ['Vague or generic answers (-20%)']
+          keyCriteria: bankQ.expectedAnswerPoints || [],
+          deductions: ['Missing technical accuracy or trade-offs', 'Vague or superficial answer']
         },
-        sourceName: `${companyName} ${roleName} Competency Standards`,
-        sourceUrl: '',
-        resourceType: 'Curated Guide',
-        groundedInCuratedResource: false,
-        disclosedLimitation: resources.length > 0
-          ? null
-          : `Grounded on verified ${roleName} competency profile (${primaryCompetency}). Verified company syllabus in review.`
+        sourceName: bankQ.sourceName,
+        sourceUrl: bankQ.sourceUrl,
+        resourceType: bankQ.resourceType || 'Official Docs',
+        groundedInCuratedResource: true
       });
     }
 
+    // Sort lightly so requested difficulty appears first while preserving category variety
+    const diffRank = (q) => (q.difficulty === difficulty ? 0 : 1);
+    outputQuestions.sort((a, b) => diffRank(a) - diffRank(b));
+
     return {
-      company: companyName,
+      company: companyName || 'General',
       role: roleName,
       difficulty,
       competencies,
-      questions: outputQuestions.slice(0, count)
+      questions: outputQuestions.slice(0, Math.max(4, count))
     };
   }
 
   /**
-   * Multi-Stage Answer Evaluation Engine (Eliminates artificial 67% floors)
+   * Brutally strict 0–100 Answer Evaluation Engine (ZERO inflated baseline floors).
+   * - Technical Accuracy (40%)
+   * - Depth & Completeness (30%)
+   * - Clarity & Structure / STAR (20%)
+   * - Real-World Trade-offs / Edge Cases (10%)
    */
   evaluateCandidateResponse({
     questionText,
@@ -324,264 +285,242 @@ class InterviewResourceEngine {
     roleTitle = 'Software Engineer',
     category = 'Technical',
     difficulty = 'Medium',
-    expectedAnswerPoints = [],
-    evaluationRubric = null
+    expectedAnswerPoints = []
   }) {
     const rawAnswer = (userAnswer || '').trim();
 
-    // 1. EMPTY ANSWER CHECK
+    const zeroResponse = (isAttempted, isMeaningful, feedback, missingConcepts) => ({
+      isAttempted,
+      isMeaningful,
+      isRelevant: false,
+      score: 0,
+      maxScore: 100,
+      scores: {
+        relevance: 0,
+        technicalAccuracy: 0,
+        completeness: 0,
+        clarity: 0,
+        communicationStructure: 0,
+        overall: 0
+      },
+      feedback,
+      strengths: [],
+      missingConcepts: missingConcepts.length > 0 ? missingConcepts : ['Substantive technical explanation covering core concepts and trade-offs'],
+      suggestedModelAnswer: null
+    });
+
+    // 1. EMPTY ANSWER
     if (!rawAnswer) {
-      return {
-        isAttempted: false,
-        isMeaningful: false,
-        isRelevant: false,
-        score: 0,
-        maxScore: 100,
-        scores: {
-          relevance: 0,
-          technicalAccuracy: 0,
-          completeness: 0,
-          clarity: 0,
-          communicationStructure: 0,
-          overall: 0
-        },
-        feedback: 'No response was provided for this question. Unanswered questions receive 0 marks.',
-        strengths: [],
-        missingConcepts: expectedAnswerPoints.length > 0 ? expectedAnswerPoints : ['A substantive response addressing the question is required.'],
-        suggestedModelAnswer: 'Please attempt each question with structured reasoning.'
-      };
+      return zeroResponse(
+        false,
+        false,
+        'No response was submitted. Unanswered questions receive 0 / 100.',
+        expectedAnswerPoints
+      );
     }
 
-    // 2. MEANINGLESS / RANDOM CHARACTERS CHECK (e.g. "123", "abc", "asdfgh", ".....", repeated chars)
-    const isPureDigits = /^\d+$/.test(rawAnswer);
-    const isShortAlphaGibberish = /^[a-zA-Z]{1,4}$/.test(rawAnswer) && !['yes', 'no', 'c', 'r', 'go', 'sql'].includes(rawAnswer.toLowerCase());
-    const isRepeatedChars = /^(.)\1{3,}$/.test(rawAnswer);
     const words = rawAnswer.split(/\s+/).filter(Boolean);
-    const isAllPunctuation = /^[^a-zA-Z0-9]+$/.test(rawAnswer);
+    const wordCount = words.length;
+    const lowerAnswer = rawAnswer.toLowerCase();
 
-    if (isPureDigits || isShortAlphaGibberish || isRepeatedChars || isAllPunctuation || (words.length === 1 && rawAnswer.length < 5 && isNaN(Number(rawAnswer)) && !['react', 'java', 'node', 'python', 'html', 'css'].includes(rawAnswer.toLowerCase()))) {
-      return {
-        isAttempted: true,
-        isMeaningful: false,
-        isRelevant: false,
-        score: 0,
-        maxScore: 100,
-        scores: {
-          relevance: 0,
-          technicalAccuracy: 0,
-          completeness: 0,
-          clarity: 0,
-          communicationStructure: 0,
-          overall: 0
-        },
-        feedback: `Your response ("${rawAnswer}") was rejected as meaningless or random input. No marks are awarded for non-responsive submissions. Please provide a substantive technical explanation.`,
-        strengths: [],
-        missingConcepts: expectedAnswerPoints.length > 0 ? expectedAnswerPoints : ['Core conceptual understanding', 'Structured technical explanation'],
-        suggestedModelAnswer: `For the ${roleTitle} role: You should provide a structured response explaining technical concepts, trade-offs, and examples.`
-      };
+    // 2. MEANINGLESS / GIBBERISH / PUNCTUATION
+    const isPureDigits = /^\d+$/.test(rawAnswer);
+    const isRepeatedChars = /^(.)\1{3,}$/.test(rawAnswer);
+    const isAllPunctuation = /^[^a-zA-Z0-9]+$/.test(rawAnswer);
+    const isShortGibberish = wordCount === 1 && rawAnswer.length <= 5 && !/^(yes|no|idk|pass)$/i.test(rawAnswer);
+
+    if (isPureDigits || isRepeatedChars || isAllPunctuation || isShortGibberish) {
+      return zeroResponse(
+        true,
+        false,
+        `Rejected "${rawAnswer}" as non-substantive input. Score: 0 / 100.`,
+        expectedAnswerPoints
+      );
     }
 
-    // 3. "I DON'T KNOW" / REFUSAL CHECK
-    const refusalPatterns = /^(i\s+don'?t\s+know|no\s+idea|not\s+sure|pass|skip|i\s+have\s+no\s+idea|dunno)/i;
-    if (refusalPatterns.test(rawAnswer) && words.length <= 8) {
+    // 3. "I DON'T KNOW" / SKIP / REFUSAL
+    if (/^(i\s+don'?t\s+know|idk|no\s+idea|not\s+sure|pass|skip|i\s+have\s+no\s+idea|dunno|blank|none)\b/i.test(rawAnswer) && wordCount <= 10) {
       return {
         isAttempted: true,
         isMeaningful: true,
         isRelevant: false,
-        score: 5,
+        score: 0,
         maxScore: 100,
         scores: {
-          relevance: 5,
+          relevance: 0,
           technicalAccuracy: 0,
           completeness: 0,
-          clarity: 40,
-          communicationStructure: 15,
-          overall: 5
+          clarity: 0,
+          communicationStructure: 0,
+          overall: 0
         },
-        feedback: 'You stated you do not know the answer. Acknowledging limitations is honest, but minimal credit (5%) is awarded. Review the expected concepts below to prepare for this topic.',
-        strengths: ['Honest acknowledgment of knowledge boundaries'],
-        missingConcepts: expectedAnswerPoints.length > 0 ? expectedAnswerPoints : ['All core concepts for this question'],
-        suggestedModelAnswer: `Study the model answer below to master this topic before your live interview.`
+        feedback: 'Honest admission, but no technical content was provided. Score: 0 / 100. Review the ideal answer and missing concepts below.',
+        strengths: [],
+        missingConcepts: expectedAnswerPoints.length > 0 ? expectedAnswerPoints : ['Core concepts required to answer this question'],
+        suggestedModelAnswer: null
       };
     }
 
-    // 4. INTELLIGENT CONTENT-BASED RUBRIC EVALUATION
-    const lowerAnswer = rawAnswer.toLowerCase();
-    const wordCount = words.length;
+    // 4. Keyword & Expected-Concept Extraction (start EVERY dimension at 0)
+    const stopWords = new Set(['with', 'from', 'that', 'this', 'have', 'were', 'been', 'which', 'what', 'when', 'where', 'your', 'about', 'into', 'more', 'than', 'using', 'would', 'could', 'should', 'explain', 'describe', 'give', 'tell', 'like', 'just', 'very', 'some', 'make', 'good', 'well', 'also', 'they', 'them', 'their', 'there', 'then', 'does', 'doing']);
 
-    // Expected key points matching
     let matchedPointsCount = 0;
     const missingConcepts = [];
     const matchedStrengths = [];
 
     if (expectedAnswerPoints.length > 0) {
-      expectedAnswerPoints.forEach((point) => {
+      for (const point of expectedAnswerPoints) {
         const pointKeywords = point
           .toLowerCase()
-          .replace(/[^a-z0-9\s]/g, '')
+          .replace(/[^a-z0-9\s\-]/g, ' ')
           .split(/\s+/)
-          .filter((w) => w.length > 3 && !['with', 'from', 'that', 'this', 'have', 'were', 'been', 'which'].includes(w));
+          .filter((w) => w.length >= 3 && !stopWords.has(w));
+        const uniquePts = [...new Set(pointKeywords)];
+        const hits = uniquePts.filter((kw) => lowerAnswer.includes(kw));
+        const ratio = uniquePts.length > 0 ? hits.length / uniquePts.length : 0;
 
-        const matches = pointKeywords.filter((kw) => lowerAnswer.includes(kw));
-        const coverageRatio = pointKeywords.length > 0 ? matches.length / pointKeywords.length : 0;
-
-        if (coverageRatio >= 0.25 || matches.length >= 2) {
-          matchedPointsCount++;
-          matchedStrengths.push(point.slice(0, 70));
+        if (ratio >= 0.30 || hits.length >= 2) {
+          matchedPointsCount += 1;
+          matchedStrengths.push(point.slice(0, 80));
         } else {
           missingConcepts.push(point);
         }
-      });
+      }
     }
 
-    // Rubric Category Scoring
-    let relevanceScore = 30;
-    let accuracyScore = 30;
-    let completenessScore = 20;
-    let clarityScore = 50;
-    let structureScore = 40;
+    const qKeywords = [...new Set(
+      (questionText || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !stopWords.has(w))
+    )];
+    const qHits = qKeywords.filter((kw) => lowerAnswer.includes(kw)).length;
+    const qRatio = qKeywords.length > 0 ? qHits / qKeywords.length : 0;
 
-    // Check relevance against question
-    const qKeywords = questionText
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, '')
-      .split(/\s+/)
-      .filter((w) => w.length > 3);
-    const qMatches = qKeywords.filter((kw) => lowerAnswer.includes(kw));
-    const qOverlapRatio = qKeywords.length > 0 ? qMatches.length / qKeywords.length : 0.3;
-
-    if (qOverlapRatio > 0.15) relevanceScore += 30;
-    if (qOverlapRatio > 0.35) relevanceScore += 30;
-    relevanceScore = Math.min(95, relevanceScore);
-
-    // If completely irrelevant to the question
-    if (qOverlapRatio < 0.08 && matchedPointsCount === 0 && wordCount > 10) {
+    // 5. Strict rejection of ultra-brief 1-line / fluff / irrelevant answers (0–15 / 100)
+    const conceptRatio = expectedAnswerPoints.length > 0 ? matchedPointsCount / expectedAnswerPoints.length : qRatio;
+    if (matchedPointsCount === 0 && qRatio < 0.12 && wordCount < 30) {
       return {
         isAttempted: true,
         isMeaningful: true,
         isRelevant: false,
-        score: 15,
+        score: Math.min(10, wordCount > 8 ? 8 : 5),
         maxScore: 100,
         scores: {
-          relevance: 15,
-          technicalAccuracy: 10,
-          completeness: 10,
-          clarity: 45,
-          communicationStructure: 30,
-          overall: 15
+          relevance: Math.min(15, Math.round(qRatio * 100)),
+          technicalAccuracy: 0,
+          completeness: 0,
+          clarity: wordCount >= 6 ? 15 : 5,
+          communicationStructure: 0,
+          overall: Math.min(10, wordCount > 8 ? 8 : 5)
         },
-        feedback: 'Your answer is largely irrelevant to the specific question asked. Marks were deducted because key question requirements were not addressed.',
-        strengths: ['Effort in typing a response'],
-        missingConcepts: expectedAnswerPoints.length > 0 ? expectedAnswerPoints : ['Direct answers to question prompts'],
-        suggestedModelAnswer: 'Ensure you address the prompt directly before giving tangential examples.'
+        feedback: `Superficial or irrelevant response (${wordCount} words) with zero expected concepts covered. Score reflects minimal effort and missing technical accuracy.`,
+        strengths: [],
+        missingConcepts: expectedAnswerPoints.length > 0 ? expectedAnswerPoints : ['Directly answer the prompt with specific technical concepts'],
+        suggestedModelAnswer: null
       };
     }
 
-    // Category-specific evaluation
-    if (category === 'Technical') {
-      const techClues = ['database', 'latency', 'api', 'cache', 'thread', 'memory', 'scale', 'architecture', 'service', 'index', 'lock', 'async'];
-      const techHits = techClues.filter((tc) => lowerAnswer.includes(tc)).length;
-      accuracyScore += Math.min(45, techHits * 8);
+    // 6. Strict 0–100 Weighted Rubric (starting strictly at 0!)
+    // Technical Accuracy (40%): driven by expected concepts covered + domain terms
+    let accuracyScore = Math.round(conceptRatio * 80 + Math.min(20, qRatio * 40));
+    if (wordCount < 12) accuracyScore = Math.min(accuracyScore, 20);
+    if (wordCount < 25 && matchedPointsCount === 0) accuracyScore = Math.min(accuracyScore, 15);
 
-      if (expectedAnswerPoints.length > 0) {
-        const pointRatio = matchedPointsCount / expectedAnswerPoints.length;
-        completenessScore = Math.round(pointRatio * 85);
-      } else {
-        completenessScore = Math.min(85, wordCount * 0.8);
-      }
-    } else if (category === 'DSA') {
-      const dsaClues = ['o(n', 'o(1', 'o(log', 'o(v', 'hash', 'tree', 'stack', 'queue', 'graph', 'array', 'pointer', 'recur', 'loop', 'space', 'time'];
-      const dsaHits = dsaClues.filter((dc) => lowerAnswer.includes(dc)).length;
-      accuracyScore += Math.min(50, dsaHits * 10);
+    // Depth & Completeness (30%): concept coverage + meaningful elaboration
+    let depthScore = expectedAnswerPoints.length > 0
+      ? Math.round((matchedPointsCount / expectedAnswerPoints.length) * 75)
+      : Math.round(qRatio * 60);
+    if (wordCount >= 60) depthScore += 25;
+    else if (wordCount >= 35) depthScore += 15;
+    else if (wordCount >= 20) depthScore += 8;
+    if (wordCount < 15) depthScore = Math.min(depthScore, 15);
 
-      const hasComplexity = /o\([0-9nvelog\s\+\*\^]+\)/i.test(lowerAnswer) || lowerAnswer.includes('time complexity') || lowerAnswer.includes('space complexity');
-      if (hasComplexity) {
-        matchedStrengths.push('Stated time or space algorithmic complexity');
-        accuracyScore += 15;
-      } else {
-        missingConcepts.push('Explicit Big-O time and space complexity analysis');
-      }
-      completenessScore = Math.min(90, 20 + matchedPointsCount * 25);
-    } else if (category === 'Behavioral') {
-      const starClues = ['situation', 'task', 'action', 'result', 'because', 'impact', 'delivered', 'team', 'resolved', 'learned'];
-      const starHits = starClues.filter((sc) => lowerAnswer.includes(sc)).length;
-      structureScore += Math.min(45, starHits * 8);
-
-      if (lowerAnswer.includes('result') || lowerAnswer.includes('%') || lowerAnswer.includes('metric') || lowerAnswer.includes('reduced') || lowerAnswer.includes('improved')) {
-        matchedStrengths.push('Included measurable result or outcome');
-        accuracyScore += 20;
-      } else {
-        missingConcepts.push('Measurable business or operational impact (percentages, time saved)');
-      }
-      completenessScore = Math.min(88, 30 + wordCount * 0.5);
+    // Clarity & Structure / STAR (20%)
+    let clarityScore = 0;
+    if (wordCount >= 15) clarityScore += 25;
+    if (wordCount >= 35) clarityScore += 25;
+    if (/[.;\n]/.test(rawAnswer)) clarityScore += 15;
+    if (category === 'Behavioral') {
+      const starTerms = ['situation', 'task', 'action', 'result', 'outcome', 'because', 'resolved', 'reduced', 'improved', 'launched', 'led', '%'];
+      const starHits = starTerms.filter((t) => lowerAnswer.includes(t)).length;
+      clarityScore += Math.min(35, starHits * 7);
     } else {
-      // HR
-      const hrClues = ['culture', 'value', 'grow', 'learn', 'contribute', 'vision', 'inspire', 'goal', 'long-term'];
-      const hrHits = hrClues.filter((hc) => lowerAnswer.includes(hc)).length;
-      accuracyScore += Math.min(45, hrHits * 10);
-      completenessScore = Math.min(90, 35 + wordCount * 0.6);
+      const structTerms = ['first', 'second', 'because', 'therefore', 'however', 'whereas', 'for example', 'specifically', 'in practice'];
+      const structHits = structTerms.filter((t) => lowerAnswer.includes(t)).length;
+      clarityScore += Math.min(35, structHits * 10);
+    }
+    if (wordCount < 12) clarityScore = Math.min(clarityScore, 15);
+
+    // Real-World Trade-offs & Edge Cases (10%)
+    let tradeoffScore = 0;
+    const tradeoffTerms = ['trade-off', 'tradeoff', 'complexity', 'edge case', 'o(n', 'o(1', 'o(log', 'latency', 'memory', 'scale', 'bottleneck', 'failure', 'fallback', 'timeout', 'cost', 'security', 'null', 'empty', 'duplicate', 'skew', 'overfit', 'underfit', 'drift', 'race condition', 'stale', 'evict', 'accessibility', '%'];
+    const tradeoffHits = tradeoffTerms.filter((t) => lowerAnswer.includes(t)).length;
+    tradeoffScore = Math.min(100, tradeoffHits * 25);
+
+    // Category-specific missing guidance
+    if (category === 'DSA' && !/o\([0-9nvelogk\s+\-*^]+\)/i.test(lowerAnswer)) {
+      missingConcepts.push('Explicit Big-O time and space complexity bounds');
+    }
+    if (category === 'Behavioral' && !/\b(result|outcome|impact|%|reduced|improved|increased)\b/i.test(lowerAnswer)) {
+      missingConcepts.push('Quantified Result/impact (STAR method)');
+    }
+    if (tradeoffHits === 0) {
+      missingConcepts.push('Real-world trade-offs, scalability constraints, or edge cases');
     }
 
-    // Word count / elaboration adjustment
-    if (wordCount < 15) {
-      completenessScore = Math.min(completenessScore, 35);
-      clarityScore = Math.min(clarityScore, 50);
-    } else if (wordCount > 40) {
-      clarityScore = Math.min(95, clarityScore + 20);
-      structureScore = Math.min(95, structureScore + 15);
-    }
+    accuracyScore = Math.max(0, Math.min(100, accuracyScore));
+    depthScore = Math.max(0, Math.min(100, depthScore));
+    clarityScore = Math.max(0, Math.min(100, clarityScore));
+    tradeoffScore = Math.max(0, Math.min(100, tradeoffScore));
 
-    // Deductions from evaluationRubric if specified
-    if (evaluationRubric && evaluationRubric.deductions) {
-      // applied dynamically
-    }
-
-    accuracyScore = Math.min(96, Math.max(10, accuracyScore));
-    completenessScore = Math.min(95, Math.max(10, completenessScore));
-    clarityScore = Math.min(95, Math.max(15, clarityScore));
-    structureScore = Math.min(95, Math.max(15, structureScore));
-
-    const overallScore = Math.round(
-      relevanceScore * 0.25 +
-      accuracyScore * 0.30 +
-      completenessScore * 0.25 +
-      clarityScore * 0.10 +
-      structureScore * 0.10
+    let overallScore = Math.round(
+      accuracyScore * 0.40 +
+      depthScore * 0.30 +
+      clarityScore * 0.20 +
+      tradeoffScore * 0.10
     );
+
+    // Hard cap for very short answers (< 15 words) — never award 50% for a 1-sentence reply
+    if (wordCount < 15) {
+      overallScore = Math.min(overallScore, 15);
+    }
+
+    // Reserve 80+ strictly for thorough, accurate answers covering trade-offs/edge cases
+    if (tradeoffHits === 0 || (expectedAnswerPoints.length > 0 && conceptRatio < 0.70)) {
+      overallScore = Math.min(overallScore, 78);
+    }
 
     let feedback = '';
     if (overallScore >= 80) {
-      feedback = `Excellent answer! You demonstrated solid command of ${category.toLowerCase()} concepts and provided structured reasoning.`;
-    } else if (overallScore >= 60) {
-      feedback = `Good attempt. You touched on the main ideas, but could improve by detailing specific edge cases, complexities, or concrete metrics.`;
-    } else if (overallScore >= 40) {
-      feedback = `Partial answer. You identified some relevant elements, but missed critical depth and expected points. See missing concepts below.`;
+      feedback = `Strong answer (${overallScore}/100). You covered core technical concepts accurately with clear structure and real-world trade-offs.`;
+    } else if (overallScore >= 55) {
+      feedback = `Moderate answer (${overallScore}/100). Core direction is right, but key technical details, complexity bounds, or trade-offs were missing.`;
+    } else if (overallScore >= 25) {
+      feedback = `Weak answer (${overallScore}/100). Missing major expected concepts and sufficient depth for a ${roleTitle} (${difficulty}) interview.`;
     } else {
-      feedback = `Answer requires significant improvement. It was overly brief or lacked the technical substance expected for a ${roleTitle} interview.`;
-    }
-
-    if (matchedStrengths.length === 0) {
-      if (wordCount > 20) matchedStrengths.push('Provided an articulate initial response');
+      feedback = `Very weak / incomplete answer (${overallScore}/100). Answer lacks the technical accuracy and detail expected—study the missing concepts and reference answer carefully.`;
     }
 
     return {
       isAttempted: true,
       isMeaningful: true,
-      isRelevant: true,
+      isRelevant: overallScore >= 20,
       score: overallScore,
       maxScore: 100,
       scores: {
-        relevance: relevanceScore,
+        relevance: Math.max(0, Math.min(100, Math.round(conceptRatio * 75 + qRatio * 25))),
         technicalAccuracy: accuracyScore,
-        completeness: completenessScore,
+        completeness: depthScore,
         clarity: clarityScore,
-        communicationStructure: structureScore,
+        communicationStructure: clarityScore,
         overall: overallScore
       },
       feedback,
       strengths: matchedStrengths.slice(0, 3),
-      missingConcepts: missingConcepts.slice(0, 3),
-      suggestedModelAnswer: `Review the recommended answer structure above to achieve maximum scoring.`
+      missingConcepts: [...new Set(missingConcepts)].slice(0, 5),
+      suggestedModelAnswer: null
     };
   }
 }

@@ -1,22 +1,37 @@
 const { google } = require('googleapis');
+const jwt = require('jsonwebtoken');
 const EmailIntegration = require('../models/EmailIntegration');
 const JobApplication = require('../models/JobApplication');
 const Notification = require('../models/Notification');
 const logger = require('../utils/logger');
 
+const DEFAULT_REDIRECT_URI = 'http://localhost:5000/api/integrations/google/callback';
+
+const getGoogleConfig = () => {
+  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  const redirectUri = (
+    process.env.GOOGLE_REDIRECT_URI ||
+    process.env.GOOGLE_CALLBACK_URL ||
+    DEFAULT_REDIRECT_URI
+  ).trim();
+
+  return {
+    clientId,
+    clientSecret,
+    redirectUri,
+    configured: Boolean(clientId && clientSecret && redirectUri && !/undefined|null/i.test(clientId))
+  };
+};
+
 // ─── OAuth2 Client Factory ────────────────────────────────────────────────────
 // Built fresh each call so GOOGLE_REDIRECT_URI can vary between env setups.
 const getOAuthClient = () => {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  const redirectUri =
-    process.env.GOOGLE_REDIRECT_URI ||
-    process.env.GOOGLE_CALLBACK_URL ||
-    'http://localhost:5000/api/integrations/google/callback';
+  const { clientId, clientSecret, redirectUri, configured } = getGoogleConfig();
 
-  if (!clientId || !clientSecret) {
+  if (!configured) {
     throw new Error(
-      'Google OAuth credentials are not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env'
+      'Google OAuth credentials are not configured on the server. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI in backend .env.'
     );
   }
 
@@ -50,8 +65,33 @@ const JOB_EMAIL_KW = [
   ...INTERVIEW_KW, ...ASSESSMENT_KW, ...OFFER_KW, ...REJECTION_KW, ...APPLICATION_CONFIRM_KW
 ];
 
+const EXCLUDED_SENDER_PATTERNS = [
+  /youtube\.com/i,
+  /redditmail\.com/i,
+  /reddit\.com/i,
+  /quora\.com/i,
+  /medium\.com/i,
+  /substack\.com/i,
+  /pinterest\.com/i,
+  /facebookmail\.com/i,
+  /twitter\.com/i,
+  /x\.com/i,
+  /linkedin\.com\/comm/i,
+  /messages-noreply@linkedin\.com/i,
+  /notifications-noreply@linkedin\.com/i,
+  /jobalerts-noreply@linkedin\.com/i,
+  /newsletter/i,
+  /digest/i
+];
+
+const isExcludedSender = (fromHeader = '', subject = '') => {
+  const combined = `${fromHeader} ${subject}`;
+  return EXCLUDED_SENDER_PATTERNS.some((re) => re.test(combined));
+};
+
 // ─── Classify a single email ──────────────────────────────────────────────────
-const classifyEmail = (subject = '', snippet = '') => {
+const classifyEmail = (subject = '', snippet = '', fromHeader = '') => {
+  if (isExcludedSender(fromHeader, subject)) return null;
   const haystack = `${subject} ${snippet}`.toLowerCase();
 
   if (OFFER_KW.some(kw => haystack.includes(kw))) return { type: 'Offered', label: 'Offer Letter' };
@@ -108,20 +148,40 @@ const getAuthorizedClient = async (userId) => {
 // ─── PUBLIC API ───────────────────────────────────────────────────────────────
 
 const emailService = {
+  getGoogleConfig,
+
   /**
-   * Returns the Google OAuth2 URL for the Gmail readonly scope.
-   * Does NOT require a connected account.
+   * Returns a properly URL-encoded Google OAuth2 authorization URL using URLSearchParams.
+   * Signs `state` with userId so the unauthenticated redirect callback can safely verify identity.
    */
-  getAuthUrl: () => {
-    const oAuth2Client = getOAuthClient();
-    return oAuth2Client.generateAuthUrl({
+  getAuthUrl: (userId) => {
+    const { clientId, redirectUri, configured } = getGoogleConfig();
+    if (!configured) {
+      throw new Error(
+        'Google OAuth credentials are not configured on the server. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI to backend .env.'
+      );
+    }
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email',
       access_type: 'offline',
-      prompt: 'consent', // Force consent screen to always get refresh_token
-      scope: [
-        'https://www.googleapis.com/auth/gmail.readonly',
-        'https://www.googleapis.com/auth/userinfo.email'
-      ]
+      prompt: 'consent',
+      include_granted_scopes: 'true'
     });
+
+    if (userId) {
+      const stateToken = jwt.sign(
+        { uid: String(userId), purpose: 'gmail_oauth' },
+        process.env.JWT_SECRET || 'applyiq_oauth_state_secret',
+        { expiresIn: '15m' }
+      );
+      params.set('state', stateToken);
+    }
+
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   },
 
   /**
@@ -205,9 +265,9 @@ const emailService = {
       const oAuth2Client = await getAuthorizedClient(userId);
       const gmail = google.gmail({ version: 'v1', auth: oAuth2Client });
 
-      // Job-related Gmail search query
+      // Query recent messages (last 7 days) — NOT restricted to is:unread so subsequent scans stay reliable
       const query =
-        'subject:(interview OR assessment OR "job offer" OR "offer letter" OR rejection OR "application received" OR "application confirmation" OR "not moving forward" OR "congratulations" OR hired OR "coding challenge" OR "take home")';
+        'newer_than:7d (interview OR assessment OR "job offer" OR "offer letter" OR rejection OR "application received" OR "application confirmation" OR "not moving forward" OR "coding challenge" OR "take home")';
 
       const listRes = await gmail.users.messages.list({
         userId: 'me',
@@ -251,8 +311,8 @@ const emailService = {
           const dateStr = getHeader('Date');
           const snippet = msgRes.data.snippet || '';
 
-          const classification = classifyEmail(subject, snippet);
-          if (!classification) continue; // Not job-relevant
+          const classification = classifyEmail(subject, snippet, from);
+          if (!classification) continue; // Not job-relevant or excluded social/newsletter domain
 
           const detectedCompany = extractCompany(from, subject);
 
@@ -289,14 +349,25 @@ const emailService = {
         // Prepend new emails to list (keep max 200 total)
         integration.detectedEmails = [...newEmails, ...(integration.detectedEmails || [])].slice(0, 200);
 
-        // Create in-app notifications for pending proposals
+        // Create deduplicated in-app notifications keyed by Gmail messageId
         for (const email of newEmails.slice(0, 5)) {
+          const eventKey = `gmail_${email.emailId}`;
+          const exists = await Notification.findOne({ userId, eventKey }).lean();
+          if (exists) continue;
           await Notification.create({
             userId,
+            eventKey,
             title: `${email.emailLabel} Detected`,
-            message: `From ${email.detectedCompany}: "${email.subject.slice(0, 80)}"`,
+            message: `From ${email.detectedCompany}: "${email.subject.slice(0, 80)}" — approval required to update status.`,
             type: 'email_detected',
-            actionUrl: '/notifications'
+            actionUrl: '/notifications',
+            metadata: {
+              emailId: email.emailId,
+              detectedCompany: email.detectedCompany,
+              suggestedStatus: email.suggestedStatus,
+              matchedJobId: email.matchedJobId || null,
+              actionStatus: 'pending'
+            }
           });
         }
       }
@@ -353,6 +424,18 @@ const emailService = {
     }
 
     await integration.save();
+
+    // Keep corresponding notification card in sync so inline action buttons update cleanly
+    await Notification.updateMany(
+      { userId, eventKey: `gmail_${emailId}` },
+      {
+        $set: {
+          read: true,
+          'metadata.actionStatus': emailEntry.userActionTaken
+        }
+      }
+    ).catch(() => {});
+
     return { success: true, emailEntry };
   }
 };

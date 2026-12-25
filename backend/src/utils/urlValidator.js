@@ -248,6 +248,15 @@ const fetchUrlSafely = (targetUrl, maxRedirects = 4, timeoutMs = 7000, maxSizeBy
  * Analyze page content to detect if it's an active job posting, expired, or unrelated
  */
 const analyzeJobContent = (body = '', statusCode = 200) => {
+  // Check HTTP 403 bot/WAF blocks — treat as soft informational status, NOT a hard error
+  if (statusCode === 403) {
+    return {
+      status: 'bot_blocked',
+      message: 'Valid URL format (site blocks automated bots with HTTP 403, link saved).',
+      confidence: 'medium'
+    };
+  }
+
   // Check HTTP statuses indicative of removed/expired pages
   if (statusCode === 404 || statusCode === 410) {
     return {

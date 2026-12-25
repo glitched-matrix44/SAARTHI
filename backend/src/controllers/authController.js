@@ -1,6 +1,8 @@
+const crypto = require('crypto');
 const User = require('../models/User');
 const UserActivity = require('../models/UserActivity');
 const { generateAccessToken, generateRefreshToken, verifyRefreshToken } = require('../utils/tokenUtils');
+const mailer = require('../services/mailer');
 const { successResponse, errorResponse } = require('../utils/responseHandler');
 
 const register = async (req, res, next) => {
@@ -22,7 +24,7 @@ const register = async (req, res, next) => {
     await UserActivity.create({
       userId: user._id,
       action: 'USER_REGISTERED',
-      description: 'Account successfully registered on ApplyIQ'
+      description: 'Account successfully registered on SAARTHI'
     });
 
     return successResponse(res, 201, 'Registration successful', {
@@ -58,7 +60,7 @@ const login = async (req, res, next) => {
     await UserActivity.create({
       userId: user._id,
       action: 'USER_LOGGED_IN',
-      description: 'User logged in to ApplyIQ'
+      description: 'User logged in to SAARTHI'
     });
 
     return successResponse(res, 200, 'Login successful', {
@@ -131,19 +133,39 @@ const getMe = async (req, res, next) => {
 
 const forgotPassword = async (req, res, next) => {
   try {
-    const { email } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) {
-      // Don't leak user existence
-      return successResponse(res, 200, 'If an account exists, a reset link has been dispatched');
+    const email = (req.body?.email || '').trim().toLowerCase();
+    const genericMessage = 'If an account exists with that email, password reset instructions have been sent to your Gmail.';
+
+    if (!email) {
+      return errorResponse(res, 400, 'Email address is required');
     }
 
-    const resetToken = Math.random().toString(36).substring(2, 15);
-    user.resetPasswordToken = resetToken;
-    user.resetPasswordExpires = Date.now() + 3600000; // 1 hour
+    const user = await User.findOne({ email });
+    if (!user) {
+      // Never leak whether an account exists
+      return successResponse(res, 200, genericMessage);
+    }
+
+    // Generate cryptographically secure random token, store only its SHA-256 hash
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    user.resetPasswordToken = hashedToken;
+    user.resetPasswordExpires = Date.now() + 15 * 60 * 1000; // 15 minutes
     await user.save();
 
-    return successResponse(res, 200, 'Password reset token generated', { resetToken });
+    // Send reset link + token via Gmail SMTP (never return rawToken in HTTP JSON)
+    try {
+      await mailer.sendPasswordResetEmail({
+        toEmail: user.email,
+        toName: user.name,
+        rawToken
+      });
+    } catch (mailErr) {
+      console.error('Failed to send password reset email:', mailErr.message);
+    }
+
+    return successResponse(res, 200, genericMessage);
   } catch (error) {
     next(error);
   }
@@ -152,8 +174,13 @@ const forgotPassword = async (req, res, next) => {
 const resetPassword = async (req, res, next) => {
   try {
     const { token, newPassword } = req.body;
+    if (!token || !newPassword) {
+      return errorResponse(res, 400, 'Reset token and new password are required');
+    }
+
+    const hashedToken = crypto.createHash('sha256').update(String(token).trim()).digest('hex');
     const user = await User.findOne({
-      resetPasswordToken: token,
+      resetPasswordToken: hashedToken,
       resetPasswordExpires: { $gt: Date.now() }
     });
 

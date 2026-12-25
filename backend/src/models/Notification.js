@@ -30,6 +30,10 @@ const notificationSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    eventKey: {
+      type: String,
+      default: undefined
+    },
     metadata: {
       type: mongoose.Schema.Types.Mixed,
       default: {}
@@ -41,5 +45,6 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ userId: 1, read: 1, createdAt: -1 });
+notificationSchema.index({ userId: 1, eventKey: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Notification', notificationSchema);

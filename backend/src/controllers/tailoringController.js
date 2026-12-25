@@ -1,8 +1,10 @@
 const Resume = require('../models/Resume');
 const ResumeVersion = require('../models/ResumeVersion');
 const CoverLetter = require('../models/CoverLetter');
+const Document = require('../models/Document');
 const UserActivity = require('../models/UserActivity');
 const aiClient = require('../services/aiClient');
+const { generateTailoredResumePdf } = require('../services/resumePdfGenerator');
 const { successResponse, errorResponse } = require('../utils/responseHandler');
 
 const optimizeResume = async (req, res, next) => {
@@ -10,14 +12,26 @@ const optimizeResume = async (req, res, next) => {
     const userId = req.user.id || req.user._id;
     const { resumeId, jobId, jobTitle, jobDescription } = req.body;
 
-    if (!resumeId || !jobDescription) {
-      return errorResponse(res, 400, 'Resume ID and Job Description are required for tailoring');
+    if (!resumeId) {
+      return errorResponse(res, 400, 'Resume ID is required for tailoring');
+    }
+
+    const cleanTitle = typeof jobTitle === 'string' ? jobTitle.trim() : '';
+    const cleanDesc = typeof jobDescription === 'string' ? jobDescription.trim() : '';
+
+    if (!cleanTitle && !cleanDesc) {
+      return errorResponse(res, 400, 'Target Job Title or Job Description is required for tailoring');
     }
 
     const resume = await Resume.findOne({ _id: resumeId, userId });
     if (!resume) return errorResponse(res, 404, 'Resume not found');
 
-    const result = await aiClient.optimizeResume(resume.parsedData, jobDescription, jobTitle);
+    const result = await aiClient.optimizeResume(
+      resume.parsedData,
+      cleanDesc,
+      cleanTitle,
+      resume.rawText || ''
+    );
 
     return successResponse(res, 200, 'Resume optimization generated for review', {
       originalResume: resume,
@@ -44,14 +58,48 @@ const saveTailoredVersion = async (req, res, next) => {
       highlightedKeywords: highlightedKeywords || []
     });
 
+    // Also generate a real downloadable PDF file and save it in /documents
+    const originalResume = originalResumeId
+      ? await Resume.findOne({ _id: originalResumeId, userId }).lean()
+      : null;
+
+    let savedDocument = null;
+    try {
+      const pdfInfo = await generateTailoredResumePdf({
+        candidateName: originalResume?.parsedData?.contact?.name || req.user.name || 'Candidate',
+        contact: originalResume?.parsedData?.contact || {},
+        targetRole: targetRole || 'Target Role',
+        optimizedSummary: optimizedSummary || '',
+        optimizedExperience: Array.isArray(optimizedExperience) ? optimizedExperience : [],
+        skills: originalResume?.parsedData?.skills?.technical || [],
+        education: originalResume?.parsedData?.education || [],
+        highlightedKeywords: Array.isArray(highlightedKeywords) ? highlightedKeywords : []
+      });
+
+      savedDocument = await Document.create({
+        userId,
+        jobId: jobId || null,
+        title: pdfInfo.title,
+        category: 'Resume',
+        filePath: pdfInfo.relativeUrl,
+        fileSize: pdfInfo.size,
+        mimeType: pdfInfo.mimeType
+      });
+    } catch (pdfErr) {
+      console.error('Failed to generate tailored resume PDF:', pdfErr.message);
+    }
+
     await UserActivity.create({
       userId,
       action: 'RESUME_VERSION_SAVED',
-      description: `Saved tailored resume version: ${version.versionName}`,
-      metadata: { versionId: version._id }
+      description: `Saved tailored resume to Documents: ${savedDocument?.title || version.versionName}`,
+      metadata: { versionId: version._id, documentId: savedDocument?._id || null }
     });
 
-    return successResponse(res, 201, 'Tailored resume version saved successfully', version);
+    return successResponse(res, 201, 'Tailored resume saved to Documents!', {
+      version,
+      document: savedDocument
+    });
   } catch (error) {
     next(error);
   }

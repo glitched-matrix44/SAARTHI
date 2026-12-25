@@ -21,6 +21,11 @@ const interviewPreparationSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    difficulty: {
+      type: String,
+      enum: ['Easy', 'Medium', 'Hard'],
+      default: 'Medium'
+    },
     questions: [
       {
         category: {

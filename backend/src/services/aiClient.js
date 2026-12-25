@@ -1,5 +1,10 @@
 const axios = require('axios');
+const fs = require('fs');
+const FormData = require('form-data');
 const logger = require('../utils/logger');
+const { extractTextFromFile, parseResumeText, analyzeResumeContent } = require('./resumeParser');
+const { tailorResumeLocally, sanitizeJobTitle } = require('./resumeTailor');
+const { calculateStrictJobMatch } = require('./jobMatcher');
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
 const INTERNAL_AI_API_KEY = process.env.INTERNAL_AI_API_KEY || 'applyiq_internal_secret_api_key_ai_service_2025';
@@ -14,229 +19,99 @@ const aiApiClient = axios.create({
 });
 
 const aiService = {
-  // Parse PDF resume bytes/text
-  parseResume: async (formData) => {
+  // Parse PDF/DOCX/TXT resume via AI microservice (with real local parser fallback)
+  parseResume: async ({ filePath, filename, mimeType }) => {
     try {
-      const response = await aiApiClient.post('/api/resume/parse', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+      const formData = new FormData();
+      formData.append('file', fs.createReadStream(filePath), {
+        filename: filename || 'resume.pdf',
+        contentType: mimeType || 'application/pdf'
       });
-      return response.data;
+
+      const response = await aiApiClient.post('/api/resume/parse', formData, {
+        headers: {
+          ...formData.getHeaders(),
+          'x-internal-api-key': INTERNAL_AI_API_KEY
+        }
+      });
+
+      if (response.data?.data?.rawText) {
+        return response.data;
+      }
+      throw new Error('AI microservice returned empty parsed text');
     } catch (err) {
-      logger.warn(`AI Microservice parseResume failed: ${err.message}. Using built-in fallback parser.`);
+      logger.warn(`AI Microservice parseResume unavailable (${err.message}). Using local text extraction & parser.`);
+      const rawText = await extractTextFromFile(filePath, mimeType, filename);
+      const parsed = parseResumeText(rawText);
       return {
         success: true,
-        data: {
-          contact: { name: 'Extracted Candidate', email: 'candidate@example.com' },
-          education: [{ institution: 'State University', degree: 'B.S. in Computer Science', year: '2023' }],
-          skills: {
-            technical: ['JavaScript', 'Node.js', 'React', 'MongoDB', 'Python', 'Git', 'REST APIs'],
-            soft: ['Problem Solving', 'Communication', 'Teamwork', 'Critical Thinking']
-          },
-          experience: [
-            {
-              company: 'Tech Solutions Inc',
-              role: 'Software Engineer',
-              duration: '2023 - Present',
-              description: ['Developed full-stack web applications using React and Node.js', 'Improved API performance by 30%']
-            }
-          ],
-          projects: [
-            {
-              name: 'Cloud Job Tracker',
-              description: 'Built a full-stack job application tracker with analytics',
-              technologies: ['React', 'Node.js', 'MongoDB']
-            }
-          ]
-        }
+        source: 'local-parser',
+        data: parsed
       };
     }
   },
 
-  // Audit and evaluate ATS resume score
+  // Audit and evaluate ATS resume score dynamically from actual parsed content
   analyzeResume: async (parsedData, rawText = '') => {
     try {
       const response = await aiApiClient.post('/api/resume/analyze', { parsedData, rawText });
-      return response.data;
+      if (response.data?.data && typeof response.data.data.overallScore === 'number') {
+        return response.data;
+      }
+      throw new Error('AI microservice returned incomplete analysis');
     } catch (err) {
-      logger.warn(`AI Microservice analyzeResume failed: ${err.message}. Using built-in ATS evaluation engine.`);
-      const techSkillsCount = parsedData?.skills?.technical?.length || 0;
-      const experienceCount = parsedData?.experience?.length || 0;
-      const educationCount = parsedData?.education?.length || 0;
-
-      const score = Math.min(95, Math.max(50, 50 + techSkillsCount * 3 + experienceCount * 5 + educationCount * 5));
+      logger.warn(`AI Microservice analyzeResume unavailable (${err.message}). Using local deterministic ATS evaluation engine.`);
+      const analysis = analyzeResumeContent(parsedData, rawText);
       return {
         success: true,
-        data: {
-          overallScore: score,
-          atsScore: Math.min(92, score - 3),
-          sectionScores: {
-            contact: 95,
-            education: 85,
-            skills: Math.min(95, techSkillsCount * 10),
-            experience: Math.min(90, experienceCount * 25),
-            formatting: 88
-          },
-          missingSections: educationCount === 0 ? ['Education'] : [],
-          weakBulletPoints: [
-            {
-              original: 'Helped team with building web application features',
-              critique: 'Passive verb "Helped" lacks measurable impact and ownership.',
-              suggestion: 'Spearheaded full-stack feature development, reducing release cycle time by 20%.'
-            }
-          ],
-          detectedSkills: parsedData?.skills?.technical || ['JavaScript', 'React', 'Node.js'],
-          recommendations: [
-            'Incorporate strong action verbs (e.g., Engineered, Spearheaded, Accelerated) at the start of every bullet.',
-            'Quantify accomplishments with concrete numbers, percentages, or scale metrics.',
-            'Ensure section headings follow standard conventions (Summary, Skills, Experience, Education).'
-          ]
-        }
+        source: 'local-analyzer',
+        data: analysis
       };
     }
   },
 
-  // Match resume against target job description
+  // Match resume against target job description using strict 0-100 scoring
   matchJob: async (resumeData, jobDescription, jobTitle = '') => {
     try {
       const response = await aiApiClient.post('/api/matching/analyze', { resumeData, jobDescription, jobTitle });
-      return response.data;
+      const data = response.data?.data;
+      if (data && typeof data.overallMatchScore === 'number' && Array.isArray(data.missingSkills)) {
+        return response.data;
+      }
+      throw new Error('AI microservice returned incomplete match payload');
     } catch (err) {
-      logger.warn(`AI Microservice matchJob failed: ${err.message}. Using built-in semantic analysis engine.`);
-      
-      const commonTechSkills = [
-        'javascript', 'typescript', 'python', 'java', 'c++', 'c#', 'golang', 'rust', 'ruby', 'php',
-        'react', 'angular', 'vue', 'next.js', 'node.js', 'nodejs', 'express', 'nest.js', 'django', 'flask',
-        'fastapi', 'spring boot', 'html5', 'css3', 'tailwind css', 'bootstrap', 'sass', 'redux', 'graphql',
-        'rest apis', 'rest api', 'sql', 'mongodb', 'postgresql', 'mysql', 'redis', 'elasticsearch', 'prisma',
-        'docker', 'kubernetes', 'aws', 'gcp', 'azure', 'ci/cd', 'git', 'github', 'linux', 'microservices',
-        'unit testing', 'jest', 'cypress', 'terraform', 'kafka', 'rabbitmq'
-      ];
-
-      const jdLower = (jobDescription || '').toLowerCase();
-      
-      // Extract resume skills
-      const parsedSkills = (resumeData?.skills?.technical || []).map(s => String(s).toLowerCase().trim());
-      const rawTextLower = (resumeData?.rawText || '').toLowerCase();
-      
-      // Also scan raw text for tech skills
-      const resumeFoundSkills = new Set(parsedSkills);
-      commonTechSkills.forEach(skill => {
-        const regex = new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-        if (regex.test(rawTextLower)) {
-          resumeFoundSkills.add(skill);
-        }
-      });
-
-      // Extract skills from JD
-      const jdFoundSkills = new Set();
-      commonTechSkills.forEach(skill => {
-        const regex = new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-        if (regex.test(jdLower)) {
-          jdFoundSkills.add(skill);
-        }
-      });
-
-      const matchedSkills = [];
-      const missingSkills = [];
-
-      jdFoundSkills.forEach(skill => {
-        const formatted = skill.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-        if (resumeFoundSkills.has(skill)) {
-          matchedSkills.push(formatted);
-        } else {
-          missingSkills.push(formatted);
-        }
-      });
-
-      // Technical Score calculation
-      let techScore = 70;
-      if (jdFoundSkills.size > 0) {
-        techScore = Math.round((matchedSkills.length / jdFoundSkills.size) * 100);
-      } else if (matchedSkills.length > 0) {
-        techScore = Math.min(90, 50 + matchedSkills.length * 8);
-      }
-
-      // Token overlap
-      const tokenize = (text) => new Set((text || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || []);
-      const resumeTokens = tokenize(resumeData?.rawText || JSON.stringify(resumeData || {}));
-      const jdTokens = tokenize(jobDescription);
-      
-      let intersectionCount = 0;
-      jdTokens.forEach(token => {
-        if (resumeTokens.has(token)) intersectionCount++;
-      });
-      const tokenOverlap = jdTokens.size > 0 ? (intersectionCount / jdTokens.size) : 0.5;
-      const semanticSimilarity = Math.min(95, Math.max(20, Math.round(tokenOverlap * 100 * 1.3)));
-
-      // Experience & education scores
-      const experienceCount = (resumeData?.experience || []).length;
-      const experienceRelevanceScore = experienceCount > 0 ? Math.min(90, 60 + experienceCount * 10) : 50;
-      const educationScore = (resumeData?.education || []).length > 0 ? 85 : 65;
-      const keywordMatchScore = Math.round((techScore + semanticSimilarity) / 2);
-
-      // Overall weighted match score
-      const overallMatchScore = Math.min(98, Math.max(15, Math.round(
-        techScore * 0.35 +
-        semanticSimilarity * 0.30 +
-        keywordMatchScore * 0.20 +
-        experienceRelevanceScore * 0.10 +
-        educationScore * 0.05
-      )));
-
-      const matchedSummary = matchedSkills.slice(0, 4).join(', ') || 'general qualifications';
-      const missingSummary = missingSkills.slice(0, 4).join(', ') || 'target niche tools';
-
-      const explanation = `Evaluated against ${jobTitle || 'target role'}: Match score is ${overallMatchScore}%. ` +
-        `Your profile aligns in ${matchedSummary}. Focus on addressing gaps in: ${missingSummary}.`;
-
-      const recommendations = [];
-      if (missingSkills.length > 0) {
-        recommendations.push(`Demonstrate familiarity or projects involving: ${missingSkills.slice(0, 3).join(', ')}.`);
-      }
-      recommendations.push('Tailor your experience section with action verbs and quantifiable results matching the job description.');
-      recommendations.push('Ensure prominent technical tools mentioned in the job post appear in your skills list.');
-
+      logger.warn(`AI Microservice matchJob unavailable (${err.message}). Using strict local matching engine.`);
       return {
         success: true,
-        data: {
-          overallMatchScore,
-          breakdown: {
-            technicalSkillScore: techScore,
-            experienceRelevanceScore,
-            educationScore,
-            keywordMatchScore,
-            semanticSimilarity
-          },
-          matchedSkills,
-          missingSkills,
-          keywordGaps: missingSkills.map(s => `Hands-on ${s}`),
-          explanation,
-          recommendations
-        }
+        source: 'local-strict-matcher',
+        data: calculateStrictJobMatch(resumeData, jobDescription, jobTitle)
       };
     }
   },
 
-  // Tailor resume bullets and generate targeted cover letter
-  optimizeResume: async (resumeData, jobDescription, jobTitle) => {
+  // Tailor resume bullets and summary dynamically from the active resume & target job
+  optimizeResume: async (resumeData, jobDescription, jobTitle, rawText = '') => {
+    const cleanTitle = sanitizeJobTitle(jobTitle);
+    const enrichedResumeData = {
+      ...(resumeData || {}),
+      rawText: rawText || resumeData?.rawText || ''
+    };
     try {
-      const response = await aiApiClient.post('/api/tailoring/optimize', { resumeData, jobDescription, jobTitle });
-      return response.data;
+      const response = await aiApiClient.post('/api/tailoring/optimize', {
+        resumeData: enrichedResumeData,
+        jobDescription: jobDescription || '',
+        jobTitle: cleanTitle
+      });
+      if (response.data?.data?.optimizedSummary && !/Versatile Software Engineer with demonstrated expertise/i.test(response.data.data.optimizedSummary)) {
+        return response.data;
+      }
+      throw new Error('AI microservice returned generic template output');
     } catch (err) {
-      logger.warn(`AI Microservice optimizeResume failed: ${err.message}. Using fallback tailoring engine.`);
+      logger.warn(`AI Microservice optimizeResume unavailable (${err.message}). Using local dynamic tailoring engine.`);
       return {
         success: true,
-        data: {
-          targetRole: jobTitle || 'Target Role',
-          optimizedSummary: `Results-driven software engineer experienced in building robust web applications and microservices. Proven track record in full-stack architecture, API integration, and collaborative problem-solving tailored for ${jobTitle || 'modern tech environments'}.`,
-          optimizedExperience: (resumeData?.experience || []).map(exp => ({
-            company: exp.company,
-            role: exp.role,
-            originalBullets: exp.description || [],
-            tailoredBullets: (exp.description || []).map(b => `Optimized: Engineered and delivered key components: ${b}`)
-          })),
-          highlightedKeywords: ['Full-Stack', 'Scalability', 'Clean Architecture', 'API Development']
-        }
+        source: 'local-tailor',
+        data: tailorResumeLocally(resumeData, rawText, jobDescription, cleanTitle)
       };
     }
   },
