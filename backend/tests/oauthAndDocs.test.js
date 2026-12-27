@@ -29,9 +29,9 @@ describe('Google OAuth URL Builder & Config Validation', () => {
   });
 
   test('builds a properly URL-encoded Google OAuth consent URL with signed state', () => {
-    process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
-    process.env.GOOGLE_CLIENT_SECRET = 'test-secret';
-    process.env.GOOGLE_REDIRECT_URI = 'http://localhost:5000/api/integrations/google/callback';
+    process.env.GOOGLE_CLIENT_ID = '  test-client-id.apps.googleusercontent.com  ';
+    process.env.GOOGLE_CLIENT_SECRET = '  test-secret  ';
+    process.env.GOOGLE_REDIRECT_URI = '  http://localhost:5000/api/integrations/google/callback  ';
 
     const urlStr = emailService.getAuthUrl('507f1f77bcf86cd799439011');
     const parsed = new URL(urlStr);
@@ -45,5 +45,25 @@ describe('Google OAuth URL Builder & Config Validation', () => {
     expect(parsed.searchParams.get('scope')).toContain('https://www.googleapis.com/auth/gmail.readonly');
     expect(parsed.searchParams.get('state')).toBeTruthy();
     expect(urlStr).not.toMatch(/undefined|null/);
+  });
+
+  test('dynamically derives redirect_uri from request protocol and host when GOOGLE_REDIRECT_URI is unset', () => {
+    process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
+    process.env.GOOGLE_CLIENT_SECRET = 'test-secret';
+    delete process.env.GOOGLE_REDIRECT_URI;
+    delete process.env.GOOGLE_CALLBACK_URL;
+
+    const mockReq = {
+      protocol: 'http',
+      get: (header) => {
+        if (header === 'host') return 'saarthi-api.onrender.com';
+        if (header === 'x-forwarded-proto') return 'https';
+        return undefined;
+      }
+    };
+
+    const config = emailService.getGoogleConfig(mockReq);
+    expect(config.configured).toBe(true);
+    expect(config.redirectUri).toBe('https://saarthi-api.onrender.com/api/integrations/google/callback');
   });
 });

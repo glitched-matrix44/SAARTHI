@@ -74,7 +74,16 @@ const NotificationsPage = () => {
     }
   }, []);
 
+  const isGmailConfigured = Boolean(
+    integrationStatus?.configured ?? integrationStatus?.credentialsConfigured
+  );
+  const canConnectGmail = !loading && isGmailConfigured;
+  const connectDisabledTooltip = !isGmailConfigured
+    ? 'Gmail sync is currently unavailable on this server'
+    : undefined;
+
   const handleConnectGmail = async () => {
+    if (!isGmailConfigured) return;
     setConnecting(true);
     try {
       const res = await api.get('/integrations/google/auth-url');
@@ -131,11 +140,12 @@ const NotificationsPage = () => {
 
   const handleCreateReminder = async (e) => {
     e.preventDefault();
-    if (!reminderTitle || !reminderDueDate) return;
+    const cleanedTitle = reminderTitle.trim();
+    if (!cleanedTitle || !reminderDueDate) return;
 
     try {
       await api.post('/notifications/reminders', {
-        title: reminderTitle,
+        title: cleanedTitle,
         dueDate: reminderDueDate,
         type: reminderType
       });
@@ -201,7 +211,8 @@ const NotificationsPage = () => {
               variant="outline"
               size="sm"
               onClick={handleConnectGmail}
-              disabled={connecting}
+              disabled={connecting || !canConnectGmail}
+              title={connectDisabledTooltip}
             >
               <Mail className="w-4 h-4 mr-1.5" />
               {connecting ? 'Redirecting...' : 'Connect Gmail'}
@@ -236,14 +247,10 @@ const NotificationsPage = () => {
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {integrationStatus?.googleConnected
                   ? `Authorized as ${integrationStatus.googleEmail || 'Google User'}. Last scanned: ${integrationStatus.lastSyncedAt ? formatDate(integrationStatus.lastSyncedAt) : 'Never'}.`
-                  : 'Connect your Gmail account using official Google OAuth to detect interview invitations, assessments, and status updates directly from hiring teams.'}
+                  : !loading && !isGmailConfigured
+                    ? 'Gmail sync is currently unavailable on this server. You can still track applications and set manual reminders below.'
+                    : 'Connect your Gmail account using official Google OAuth to detect interview invitations, assessments, and status updates directly from hiring teams.'}
               </p>
-              {!integrationStatus?.credentialsConfigured && !integrationStatus?.googleConnected && (
-                <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1 mt-1 font-medium">
-                  <AlertCircle className="w-3.5 h-3.5" />
-                  OAuth credentials not set in backend .env (GOOGLE_CLIENT_ID &amp; GOOGLE_CLIENT_SECRET).
-                </p>
-              )}
             </div>
           </div>
 
@@ -272,7 +279,8 @@ const NotificationsPage = () => {
                 size="sm"
                 variant="primary"
                 onClick={handleConnectGmail}
-                disabled={connecting}
+                disabled={connecting || !canConnectGmail}
+                title={connectDisabledTooltip}
               >
                 <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
                 Connect Google Account
@@ -441,10 +449,10 @@ const NotificationsPage = () => {
               reminders.map((r) => (
                 <div
                   key={r._id}
-                  className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs"
+                  className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3 text-xs"
                 >
-                  <div>
-                    <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-bold text-slate-800 dark:text-slate-200 block break-words">
                       {r.title}
                     </span>
                     <span className="text-slate-400 text-[11px]">
@@ -453,7 +461,8 @@ const NotificationsPage = () => {
                   </div>
                   <button
                     onClick={() => handleDeleteReminder(r._id)}
-                    className="text-slate-400 hover:text-rose-500 p-1"
+                    className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
+                    aria-label="Delete reminder"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -474,18 +483,24 @@ const NotificationsPage = () => {
         <form onSubmit={handleCreateReminder} className="space-y-4">
           <Input
             label="Reminder Title *"
+            name="reminderTitle"
+            autoComplete="off"
+            spellCheck="true"
             required
             value={reminderTitle}
             onChange={(e) => setReminderTitle(e.target.value)}
             placeholder="e.g. Follow up on Stripe Application"
+            className="min-h-[38px] leading-normal"
           />
 
           <Input
             label="Due Date & Time *"
+            name="reminderDueDate"
             type="datetime-local"
             required
             value={reminderDueDate}
             onChange={(e) => setReminderDueDate(e.target.value)}
+            className="min-h-[38px] leading-normal"
           />
 
           <div>

@@ -7,32 +7,60 @@ const logger = require('../utils/logger');
 
 const DEFAULT_REDIRECT_URI = 'http://localhost:5000/api/integrations/google/callback';
 
-const getGoogleConfig = () => {
-  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
-  const redirectUri = (
+const resolveRedirectUri = (req) => {
+  const envRedirectUri = (
     process.env.GOOGLE_REDIRECT_URI ||
     process.env.GOOGLE_CALLBACK_URL ||
-    DEFAULT_REDIRECT_URI
+    ''
   ).trim();
+  if (envRedirectUri) return envRedirectUri;
+
+  const host = typeof req?.get === 'function' ? req.get('host') : null;
+  if (host) {
+    const forwardedProto = typeof req?.get === 'function' ? req.get('x-forwarded-proto') : null;
+    const protocol = (forwardedProto ? forwardedProto.split(',')[0].trim() : '') || req?.protocol || 'http';
+    return `${protocol}://${host}/api/integrations/google/callback`;
+  }
+
+  return DEFAULT_REDIRECT_URI;
+};
+
+const getGoogleConfig = (reqOrRedirectUri = null) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
+  const envRedirectUri = (
+    process.env.GOOGLE_REDIRECT_URI?.trim() ||
+    process.env.GOOGLE_CALLBACK_URL?.trim() ||
+    ''
+  );
+  const dynamicRedirect = typeof reqOrRedirectUri === 'string'
+    ? reqOrRedirectUri.trim()
+    : reqOrRedirectUri
+      ? resolveRedirectUri(reqOrRedirectUri)
+      : '';
+  const redirectUri = envRedirectUri || dynamicRedirect || DEFAULT_REDIRECT_URI;
 
   return {
     clientId,
     clientSecret,
     redirectUri,
-    configured: Boolean(clientId && clientSecret && redirectUri && !/undefined|null/i.test(clientId))
+    configured: Boolean(
+      clientId &&
+      clientSecret &&
+      redirectUri &&
+      !/^(undefined|null)$/i.test(clientId) &&
+      !/^(undefined|null)$/i.test(clientSecret)
+    )
   };
 };
 
 // ─── OAuth2 Client Factory ────────────────────────────────────────────────────
 // Built fresh each call so GOOGLE_REDIRECT_URI can vary between env setups.
-const getOAuthClient = () => {
-  const { clientId, clientSecret, redirectUri, configured } = getGoogleConfig();
+const getOAuthClient = (reqOrRedirectUri = null) => {
+  const { clientId, clientSecret, redirectUri, configured } = getGoogleConfig(reqOrRedirectUri);
 
   if (!configured) {
-    throw new Error(
-      'Google OAuth credentials are not configured on the server. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI in backend .env.'
-    );
+    throw new Error('Gmail sync is currently not configured on this server.');
   }
 
   return new google.auth.OAuth2(clientId, clientSecret, redirectUri);
@@ -149,17 +177,16 @@ const getAuthorizedClient = async (userId) => {
 
 const emailService = {
   getGoogleConfig,
+  resolveRedirectUri,
 
   /**
    * Returns a properly URL-encoded Google OAuth2 authorization URL using URLSearchParams.
    * Signs `state` with userId so the unauthenticated redirect callback can safely verify identity.
    */
-  getAuthUrl: (userId) => {
-    const { clientId, redirectUri, configured } = getGoogleConfig();
+  getAuthUrl: (userId, reqOrRedirectUri = null) => {
+    const { clientId, redirectUri, configured } = getGoogleConfig(reqOrRedirectUri);
     if (!configured) {
-      throw new Error(
-        'Google OAuth credentials are not configured on the server. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI to backend .env.'
-      );
+      throw new Error('Gmail sync is currently not configured on this server.');
     }
 
     const params = new URLSearchParams({
@@ -174,7 +201,7 @@ const emailService = {
 
     if (userId) {
       const stateToken = jwt.sign(
-        { uid: String(userId), purpose: 'gmail_oauth' },
+        { uid: String(userId), purpose: 'gmail_oauth', redirectUri },
         process.env.JWT_SECRET || 'applyiq_oauth_state_secret',
         { expiresIn: '15m' }
       );
@@ -189,8 +216,8 @@ const emailService = {
    * Stores them in the EmailIntegration document for the user.
    * Returns { email, connected: true }.
    */
-  handleOAuthCallback: async (userId, code) => {
-    const oAuth2Client = getOAuthClient();
+  handleOAuthCallback: async (userId, code, reqOrRedirectUri = null) => {
+    const oAuth2Client = getOAuthClient(reqOrRedirectUri);
     const { tokens } = await oAuth2Client.getToken(code);
     oAuth2Client.setCredentials(tokens);
 

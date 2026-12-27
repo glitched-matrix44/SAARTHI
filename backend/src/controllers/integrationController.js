@@ -24,6 +24,7 @@ const getIntegrationStatus = async (req, res, next) => {
     }
 
     const upcomingEvents = await calendarService.getUpcomingEvents(userId);
+    const oauthConfig = emailService.getGoogleConfig(req);
 
     return successResponse(res, 200, 'Integration status retrieved', {
       googleConnected: integration.googleConnected,
@@ -31,8 +32,9 @@ const getIntegrationStatus = async (req, res, next) => {
       lastSyncedAt: integration.lastSyncedAt || null,
       detectedEmails: integration.detectedEmails || [],
       upcomingEvents,
-      // Surface whether credentials are configured so frontend can show helpful message
-      credentialsConfigured: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET)
+      configured: oauthConfig.configured,
+      // Keep alias for backward compatibility
+      credentialsConfigured: oauthConfig.configured
     });
   } catch (error) {
     next(error);
@@ -45,17 +47,17 @@ const getIntegrationStatus = async (req, res, next) => {
 // ─────────────────────────────────────────────────────────────────────────────
 const getGoogleAuthUrl = async (req, res, next) => {
   try {
-    const config = emailService.getGoogleConfig();
+    const config = emailService.getGoogleConfig(req);
     if (!config.configured) {
       return errorResponse(
         res,
         503,
-        'Google OAuth credentials are not configured on the server. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI to your backend .env file.'
+        'Gmail sync is currently not configured on this server. You can still track applications and set manual reminders.'
       );
     }
 
     const userId = req.user.id || req.user._id;
-    const authUrl = emailService.getAuthUrl(userId);
+    const authUrl = emailService.getAuthUrl(userId, req);
     return successResponse(res, 200, 'Google OAuth URL generated', { authUrl });
   } catch (error) {
     next(error);
@@ -81,11 +83,13 @@ const googleOAuthCallback = async (req, res, next) => {
     }
 
     let userId = req.user?.id || req.user?._id || null;
+    let stateRedirectUri = null;
     if (!userId && state) {
       try {
         const decoded = jwt.verify(state, process.env.JWT_SECRET || 'applyiq_oauth_state_secret');
         if (decoded?.purpose === 'gmail_oauth' && decoded?.uid) {
           userId = decoded.uid;
+          stateRedirectUri = decoded.redirectUri || null;
         }
       } catch (stateErr) {
         logger.warn(`Invalid OAuth state token: ${stateErr.message}`);
@@ -98,7 +102,8 @@ const googleOAuthCallback = async (req, res, next) => {
       );
     }
 
-    const result = await emailService.handleOAuthCallback(userId, code);
+    const redirectUri = stateRedirectUri || emailService.resolveRedirectUri(req);
+    const result = await emailService.handleOAuthCallback(userId, code, redirectUri);
 
     return res.redirect(
       `${clientUrl}/notifications?gmail_connected=true&email=${encodeURIComponent(result.email)}`
