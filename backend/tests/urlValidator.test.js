@@ -1,4 +1,4 @@
-const { validateUrlFormat, checkSSRF, analyzeJobContent, verifyJobUrl } = require('../src/utils/urlValidator');
+const { isPrivateOrLoopbackIP, validateUrlFormat, checkSSRF, analyzeJobContent, verifyJobUrl } = require('../src/utils/urlValidator');
 
 describe('Job Posting URL Validator & SSRF Protection', () => {
   describe('validateUrlFormat', () => {
@@ -51,6 +51,28 @@ describe('Job Posting URL Validator & SSRF Protection', () => {
       const parsedLinkLocal = new URL('http://169.254.169.254/latest/meta-data');
       const res2 = await checkSSRF(parsedLinkLocal);
       expect(res2.safe).toBe(false);
+    });
+
+    it('should allow global unicast IPv6 addresses while blocking private/reserved IPv6', () => {
+      // Public AWS CloudFront IPv6 (accenture.com) and other global unicast 2000::/3 addresses
+      expect(isPrivateOrLoopbackIP('2600:9000:20db:1400:d:5159:5a00:93a1')).toBe(false);
+      expect(isPrivateOrLoopbackIP('2001:4860:4860::8888')).toBe(false);
+      expect(isPrivateOrLoopbackIP('2a00:1450:4001:80e::200e')).toBe(false);
+
+      // Private / loopback / reserved IPv6
+      expect(isPrivateOrLoopbackIP('::1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('0:0:0:0:0:0:0:1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('fc00::1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('fd12:3456:789a::1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('fe80::1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('ff02::1')).toBe(true);
+
+      // IPv4-mapped private IPv6 vs public IPv4-mapped IPv6
+      expect(isPrivateOrLoopbackIP('::ffff:127.0.0.1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('::ffff:10.0.0.1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('::ffff:172.16.0.1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('::ffff:192.168.1.1')).toBe(true);
+      expect(isPrivateOrLoopbackIP('::ffff:8.8.8.8')).toBe(false);
     });
   });
 

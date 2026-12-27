@@ -1,19 +1,51 @@
 const dns = require('dns').promises;
+const net = require('net');
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
 
 // IP Ranges that must be blocked for SSRF protection
-const isPrivateOrLoopbackIP = (ip) => {
+const isPrivateOrLoopbackIP = (rawIp) => {
+  if (!rawIp || typeof rawIp !== 'string') return true;
+  let ip = rawIp.trim().toLowerCase();
+
   // Normalize IPv6-mapped IPv4 e.g. ::ffff:127.0.0.1
-  if (ip.startsWith('::ffff:')) {
+  if (ip.startsWith('::ffff:') && ip.includes('.')) {
     ip = ip.substring(7);
   }
 
-  // IPv6 loopback and private checks
-  if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return true;
-  if (ip.toLowerCase().startsWith('fc') || ip.toLowerCase().startsWith('fd')) return true; // Unique local fc00::/7
-  if (ip.toLowerCase().startsWith('fe80:')) return true; // Link-local fe80::/10
+  const version = net.isIP(ip);
+  if (version === 0) return true; // Malformed IP treated as unsafe
+
+  if (version === 6) {
+    // Expand first hextet safely
+    const normalized = ip.replace(/^\[|\]$/g, '');
+    if (
+      normalized === '::' ||
+      normalized === '::1' ||
+      normalized === '0:0:0:0:0:0:0:0' ||
+      normalized === '0:0:0:0:0:0:0:1'
+    ) {
+      return true;
+    }
+
+    // Parse leading 16-bit hextet
+    const firstPart = normalized.split(':')[0];
+    const firstHextet = firstPart ? parseInt(firstPart, 16) : 0;
+
+    // Block Unique Local fc00::/7 (fc00..fdff), Link-Local fe80::/10 (fe80..febf), Multicast ff00::/8
+    if (firstHextet >= 0xfc00 && firstHextet <= 0xfdff) return true;
+    if (firstHextet >= 0xfe80 && firstHextet <= 0xfebf) return true;
+    if (firstHextet >= 0xff00 && firstHextet <= 0xffff) return true;
+
+    // Allow Global Unicast IPv6 (2000::/3 -> 0x2000..0x3fff, includes 2600:...)
+    if (firstHextet >= 0x2000 && firstHextet <= 0x3fff) {
+      return false;
+    }
+
+    // Block all other reserved/special-purpose IPv6 ranges (including ::ffff:hex)
+    return true;
+  }
 
   // IPv4 checks
   const parts = ip.split('.').map((p) => parseInt(p, 10));
@@ -425,6 +457,7 @@ const verifyJobUrl = async (urlString) => {
 };
 
 module.exports = {
+  isPrivateOrLoopbackIP,
   validateUrlFormat,
   checkSSRF,
   fetchUrlSafely,
